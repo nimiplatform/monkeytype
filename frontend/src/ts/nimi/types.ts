@@ -10,7 +10,7 @@ export type NimiSessionViewState = {
   readonly viewKey: string | null;
   readonly displayName: string | null;
   readonly coachSlot: NimiShellSlotState | null;
-  readonly pendingGuestImport: boolean;
+  readonly coachSlotReady: boolean;
 };
 
 export type MissedKeyStat = {

@@ -21,7 +21,7 @@ const [nimiSession, setNimiSession] = createSignal<NimiSessionViewState>({
   viewKey: null,
   displayName: null,
   coachSlot: null,
-  pendingGuestImport: false,
+  coachSlotReady: false,
 });
 
 export function isCoachDrawerOpen(): boolean {

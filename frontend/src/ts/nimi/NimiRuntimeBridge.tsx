@@ -1,11 +1,8 @@
 import { JSXElement, onCleanup, onMount } from "solid-js";
-import { setLastGeneratedDrill, setNimiSession } from "./coach-state";
+import { setNimiSession } from "./coach-state";
 import {
   activateAccountHistoryBucket,
-  getGuestHistory,
-  hasGuestImportDecision,
   hydrateAccountHistoryFromRemote,
-  isHistoryEmpty,
   purgeAuthenticatedHistoryCache,
 } from "./history-store";
 import { startPassiveNimiShellObserver } from "./runtime";
@@ -16,9 +13,10 @@ import { loadHistoryFromNimiPc } from "./storage-sync";
  *
  * - Keeps cold startup completely silent in Guest Preview mode (NEVER calls
  *   `requireNimiRuntime({ silent: false })` or `openCenter()`).
- * - Strictly isolates guest localStorage history from authenticated account
- *   memory and immediately purges authenticated caches on sign-out, account
- *   switch, or `nimi:revoked`.
+ * - Preserves active typing drills and local history across transient
+ *   disconnects (`retained: true` / `reason: 'transient-disconnect'`).
+ * - Clears only the in-memory private Nimi PC history cache on explicit
+ *   sign-out, account switch, or `nimi:revoked`.
  */
 export function NimiRuntimeBridge(): JSXElement {
   onMount(() => {
@@ -26,16 +24,7 @@ export function NimiRuntimeBridge(): JSXElement {
 
     const stop = startPassiveNimiShellObserver({
       onStateChange: (state) => {
-        const guestHasData = !isHistoryEmpty(getGuestHistory());
-        const pendingGuestImport =
-          state.connected &&
-          state.viewKey !== null &&
-          guestHasData &&
-          !hasGuestImportDecision(state.viewKey);
-        setNimiSession({
-          ...state,
-          pendingGuestImport,
-        });
+        setNimiSession(state);
       },
       onAccountConnected: (viewKey) => {
         if (hydratedViewKey === viewKey) return;
@@ -57,7 +46,6 @@ export function NimiRuntimeBridge(): JSXElement {
       },
       onScopeCleared: () => {
         hydratedViewKey = null;
-        setLastGeneratedDrill(null);
         purgeAuthenticatedHistoryCache();
       },
     });

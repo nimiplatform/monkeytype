@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { NimiShellElement } from "@nimiplatform/app-shell";
+import type {
+  NimiShellElement,
+  NimiShellSlotState,
+} from "@nimiplatform/app-shell";
+import { isNimiStorageNotFoundError } from "@nimiplatform/sdk/app";
 import {
   isNimiCoachOpen,
   setNimiCoachOpenFlag,
@@ -7,21 +11,28 @@ import {
 } from "../../src/ts/nimi/keyboard-guard";
 import {
   getActiveNimiOperationCount,
-  isNotFoundError,
+  isExplicitScopeTeardown,
+  isNimiSlotReady,
+  readPassiveShellState,
   registerActiveNimiOperation,
   setRequireRuntimeOverride,
   startPassiveNimiShellObserver,
 } from "../../src/ts/nimi/runtime";
 
-function createMockShell(initialScope: { viewKey: string } | null = null): {
+function createMockShell(
+  initialScope: { viewKey: string } | null = null,
+  initialCoachSlot: NimiShellSlotState | null = null,
+): {
   shell: NimiShellElement;
   emit: (name: string, detail?: unknown) => void;
   setScope: (scope: { viewKey: string } | null) => void;
+  setCoachSlot: (slot: NimiShellSlotState | null) => void;
   openCenterSpy: ReturnType<typeof vi.fn>;
   requireRuntimeSpy: ReturnType<typeof vi.fn>;
 } {
   const target = new EventTarget();
   let scope = initialScope;
+  let coachSlot = initialCoachSlot;
   const openCenterSpy = vi.fn();
   const requireRuntimeSpy = vi.fn();
 
@@ -42,7 +53,9 @@ function createMockShell(initialScope: { viewKey: string } | null = null): {
         runtime: scope ? { status: "connected" } : { status: "disconnected" },
       };
     },
-    getSlotState: vi.fn(() => null),
+    getSlotState: vi.fn((slotId: string) =>
+      slotId === "coach" ? coachSlot : null,
+    ),
     openCenter: openCenterSpy,
     requireRuntime: requireRuntimeSpy,
     addEventListener: target.addEventListener.bind(target),
@@ -56,6 +69,9 @@ function createMockShell(initialScope: { viewKey: string } | null = null): {
     },
     setScope: (next: { viewKey: string } | null) => {
       scope = next;
+    },
+    setCoachSlot: (next: NimiShellSlotState | null) => {
+      coachSlot = next;
     },
     openCenterSpy,
     requireRuntimeSpy,
@@ -73,12 +89,20 @@ describe("Nimi passive startup, keyboard guard, and scope lifecycle", () => {
     const guardSpy = vi.fn();
     setRequireRuntimeOverride(guardSpy);
 
-    const states: { connected: boolean; viewKey: string | null }[] = [];
+    const states: {
+      connected: boolean;
+      viewKey: string | null;
+      coachSlotReady: boolean;
+    }[] = [];
     const clearedReasons: string[] = [];
 
     const stop = startPassiveNimiShellObserver({
       onStateChange: (s) =>
-        states.push({ connected: s.connected, viewKey: s.viewKey }),
+        states.push({
+          connected: s.connected,
+          viewKey: s.viewKey,
+          coachSlotReady: s.coachSlotReady,
+        }),
       onScopeCleared: (r) => clearedReasons.push(r),
       resolveShell: async () => mock.shell,
     });
@@ -87,7 +111,11 @@ describe("Nimi passive startup, keyboard guard, and scope lifecycle", () => {
     await Promise.resolve();
 
     expect(states.length).toBeGreaterThan(0);
-    expect(states.at(-1)).toEqual({ connected: false, viewKey: null });
+    expect(states.at(-1)).toEqual({
+      connected: false,
+      viewKey: null,
+      coachSlotReady: false,
+    });
     expect(mock.openCenterSpy).not.toHaveBeenCalled();
     expect(mock.requireRuntimeSpy).not.toHaveBeenCalled();
     expect(guardSpy).not.toHaveBeenCalled();
@@ -96,7 +124,60 @@ describe("Nimi passive startup, keyboard guard, and scope lifecycle", () => {
     stop();
   });
 
-  it("aborts in-flight operations and notifies cleanup on scope-null, account switch, and nimi:revoked", async () => {
+  it("preserves user state on transient nimi:scope-change disconnect while aborting in-flight streams", async () => {
+    const mock = createMockShell({ viewKey: "acct-alpha" });
+    const cleared: string[] = [];
+    const connected: string[] = [];
+
+    const stop = startPassiveNimiShellObserver({
+      onStateChange: () => undefined,
+      onScopeCleared: (r) => cleared.push(r),
+      onAccountConnected: (vk) => connected.push(vk),
+      resolveShell: async () => mock.shell,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(connected).toEqual(["acct-alpha"]);
+
+    // Transient disconnect with retained: true & reason: 'transient-disconnect'
+    const cancelTransient = vi.fn();
+    registerActiveNimiOperation(cancelTransient);
+    mock.setScope(null);
+    mock.emit("nimi:scope-change", {
+      scope: null,
+      viewKey: "acct-alpha",
+      retained: true,
+      reason: "transient-disconnect",
+    });
+
+    expect(cancelTransient).toHaveBeenCalledTimes(1);
+    expect(cleared).toEqual([]);
+
+    // Ambiguous scope: null without retained: false or explicit teardown reason also preserves state
+    const cancelAmbiguous = vi.fn();
+    registerActiveNimiOperation(cancelAmbiguous);
+    mock.emit("nimi:scope-change", {
+      scope: null,
+      viewKey: null,
+    });
+    expect(cancelAmbiguous).toHaveBeenCalledTimes(1);
+    expect(cleared).toEqual([]);
+
+    // Reconnecting to the same account must NOT trigger account-switched teardown
+    mock.setScope({ viewKey: "acct-alpha" });
+    mock.emit("nimi:scope-change", {
+      scope: { viewKey: "acct-alpha" },
+      viewKey: "acct-alpha",
+      retained: false,
+      reason: "connected",
+    });
+    expect(cleared).toEqual([]);
+
+    stop();
+  });
+
+  it("aborts in-flight operations and notifies cleanup on explicit sign-out, account switch, and nimi:revoked", async () => {
     const mock = createMockShell({ viewKey: "acct-alpha" });
     const cleared: string[] = [];
     const connected: string[] = [];
@@ -120,6 +201,8 @@ describe("Nimi passive startup, keyboard guard, and scope lifecycle", () => {
     mock.emit("nimi:scope-change", {
       scope: { viewKey: "acct-beta" },
       viewKey: "acct-beta",
+      retained: false,
+      reason: "session-changed",
     });
     expect(cancel1).toHaveBeenCalledTimes(1);
     expect(cleared).toContain("account-switched");
@@ -134,11 +217,79 @@ describe("Nimi passive startup, keyboard guard, and scope lifecycle", () => {
 
     const cancel3 = vi.fn();
     registerActiveNimiOperation(cancel3);
-    mock.emit("nimi:scope-change", { scope: null, viewKey: null });
+    mock.emit("nimi:scope-change", {
+      scope: null,
+      viewKey: null,
+      retained: false,
+      reason: "signed-out",
+    });
     expect(cancel3).toHaveBeenCalledTimes(1);
-    expect(cleared).toContain("scope-null");
+    expect(cleared).toContain("signed-out");
+
+    const cancel4 = vi.fn();
+    registerActiveNimiOperation(cancel4);
+    mock.emit("nimi:scope-change", {
+      scope: null,
+      viewKey: null,
+      retained: false,
+      reason: "manual-disconnect",
+    });
+    expect(cancel4).toHaveBeenCalledTimes(1);
+    expect(cleared).toContain("manual-disconnect");
 
     stop();
+  });
+
+  it("classifies explicit teardown vs retained transient disconnect accurately", () => {
+    expect(
+      isExplicitScopeTeardown({
+        retained: true,
+        reason: "transient-disconnect",
+      }),
+    ).toBe(false);
+    expect(isExplicitScopeTeardown({ retained: true })).toBe(false);
+    expect(
+      isExplicitScopeTeardown({ reason: "transient-disconnect" }),
+    ).toBe(false);
+    expect(isExplicitScopeTeardown({})).toBe(false);
+    expect(isExplicitScopeTeardown(null)).toBe(false);
+    expect(
+      isExplicitScopeTeardown({ retained: false, reason: "signed-out" }),
+    ).toBe(true);
+    expect(
+      isExplicitScopeTeardown({ retained: false, reason: "revoked" }),
+    ).toBe(true);
+    expect(
+      isExplicitScopeTeardown({
+        retained: false,
+        reason: "manual-disconnect",
+      }),
+    ).toBe(true);
+    expect(isExplicitScopeTeardown({ retained: false })).toBe(true);
+  });
+
+  it("uses isNimiSlotReady to compute coachSlotReady in passive shell state", () => {
+    const readySlot = {
+      slotId: "coach",
+      posture: "local-configured",
+      ready: true,
+    } as unknown as NimiShellSlotState;
+    const unconfiguredSlot = {
+      slotId: "coach",
+      posture: "unconfigured",
+      ready: false,
+    } as unknown as NimiShellSlotState;
+
+    const mock = createMockShell({ viewKey: "acct-1" }, readySlot);
+    expect(isNimiSlotReady(readySlot)).toBe(true);
+    expect(readPassiveShellState(mock.shell).coachSlotReady).toBe(true);
+
+    mock.setCoachSlot(unconfiguredSlot);
+    expect(isNimiSlotReady(unconfiguredSlot)).toBe(false);
+    expect(readPassiveShellState(mock.shell).coachSlotReady).toBe(false);
+
+    mock.setCoachSlot(null);
+    expect(readPassiveShellState(mock.shell).coachSlotReady).toBe(false);
   });
 
   it("guards global typing handlers when coach drawer or nimi-shell/inputs are active, without blocking wordsInput", () => {
@@ -175,15 +326,27 @@ describe("Nimi passive startup, keyboard guard, and scope lifecycle", () => {
     wordsInput.remove();
   });
 
-  it("recognizes hyphenated BridgeError not-found as well as standard 404/ENOENT errors", () => {
+  it("recognizes Nimi Runtime not-found errors via SDK isNimiStorageNotFoundError", () => {
     const bridgeErr = Object.assign(new Error("not-found"), {
       name: "BridgeError",
       code: "not-found",
     });
-    expect(isNotFoundError(bridgeErr)).toBe(true);
-    expect(isNotFoundError({ status: 404 })).toBe(true);
-    expect(isNotFoundError({ code: "NOT_FOUND" })).toBe(true);
-    expect(isNotFoundError({ message: "ENOENT: no such file" })).toBe(true);
-    expect(isNotFoundError({ code: "permission-denied", message: "forbidden" })).toBe(false);
+    expect(isNimiStorageNotFoundError(bridgeErr)).toBe(true);
+    expect(
+      isNimiStorageNotFoundError({ reasonCode: "APP_STORAGE_ENTRY_NOT_FOUND" }),
+    ).toBe(true);
+    expect(
+      isNimiStorageNotFoundError({
+        reasonCode: "ELECTRON_STANDARD_STORAGE_JSON_NOT_FOUND",
+      }),
+    ).toBe(true);
+    expect(isNimiStorageNotFoundError({ code: "NOT_FOUND" })).toBe(true);
+    expect(isNimiStorageNotFoundError({ grpcCode: 5 })).toBe(true);
+    expect(
+      isNimiStorageNotFoundError({
+        code: "permission-denied",
+        message: "forbidden",
+      }),
+    ).toBe(false);
   });
 });

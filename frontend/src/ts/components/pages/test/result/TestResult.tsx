@@ -6,7 +6,6 @@ import { isAuthenticated } from "../../../../auth/state";
 import { isNimiRuntimeBuild } from "../../../../nimi/asset-url";
 import {
   lastTestIsLocalPb,
-  nimiSession,
   openCoachDrawer,
 } from "../../../../nimi/coach-state";
 import { getConfig } from "../../../../config/store";
@@ -123,8 +122,20 @@ export function TestResult(props: {
 }
 
 function LoginPrompt(): JSXElement {
-  if (isNimiRuntimeBuild()) {
-    return (
+  return (
+    <Show
+      when={isNimiRuntimeBuild()}
+      fallback={
+        <Show when={!isAuthenticated() && !getIsScreenshotting()}>
+          <div class="mb-4 text-center text-sub">
+            <Link to="/login" tabIndex={-1}>
+              Sign in
+            </Link>{" "}
+            to save your result
+          </div>
+        </Show>
+      }
+    >
       <Show when={!getIsScreenshotting()}>
         <div class="mb-4 text-center text-sub text-xs">
           <Show when={lastTestIsLocalPb()}>
@@ -136,22 +147,10 @@ function LoginPrompt(): JSXElement {
             class="underline hover:text-text"
             onClick={() => openCoachDrawer("sync")}
           >
-            {nimiSession().connected
-              ? "Save to Nimi PC"
-              : "View local PBs & Nimi PC sync"}
+            History &amp; Nimi PC sync
           </button>
         </div>
       </Show>
-    );
-  }
-  return (
-    <Show when={!isAuthenticated() && !getIsScreenshotting()}>
-      <div class="mb-4 text-center text-sub">
-        <Link to="/login" tabIndex={-1}>
-          Sign in
-        </Link>{" "}
-        to save your result
-      </div>
     </Show>
   );
 }

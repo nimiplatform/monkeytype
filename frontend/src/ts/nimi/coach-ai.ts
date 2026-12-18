@@ -255,7 +255,7 @@ async function runCoachStreamTurn(input: {
     action: "ai",
     slotId: "coach",
   });
-  if (!guard.ok) {
+  if (isNimiConnectionRequiredResult(guard) || !guard.ok) {
     return { status: "connection-required", blocked: guard };
   }
 

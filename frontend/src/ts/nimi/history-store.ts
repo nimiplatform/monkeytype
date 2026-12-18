@@ -8,8 +8,6 @@ import type {
 } from "./types";
 
 export const GUEST_HISTORY_STORAGE_KEY = "monkeytype-nimi-guest-history-v1";
-export const GUEST_IMPORT_DECISIONS_KEY =
-  "monkeytype-nimi-guest-import-decisions-v1";
 
 const MAX_RECENT_TESTS = 100;
 const MAX_SAVED_DRILLS = 50;
@@ -262,34 +260,6 @@ function writeGuestHistoryToStorage(history: NimiMonkeytypeHistoryV1): void {
   }
 }
 
-export function hasGuestImportDecision(viewKey: string): boolean {
-  try {
-    const raw = localStorage.getItem(GUEST_IMPORT_DECISIONS_KEY);
-    if (raw === null || raw === "") return false;
-    const map = JSON.parse(raw) as Record<string, string>;
-    return typeof map[viewKey] === "string";
-  } catch {
-    return false;
-  }
-}
-
-export function recordGuestImportDecision(
-  viewKey: string,
-  decision: "imported" | "kept-separate",
-): void {
-  try {
-    const raw = localStorage.getItem(GUEST_IMPORT_DECISIONS_KEY);
-    const map =
-      raw !== null && raw !== ""
-        ? (JSON.parse(raw) as Record<string, string>)
-        : {};
-    map[viewKey] = decision;
-    localStorage.setItem(GUEST_IMPORT_DECISIONS_KEY, JSON.stringify(map));
-  } catch {
-    // Ignore unavailable storage.
-  }
-}
-
 const [activeAccountViewKey, setActiveAccountViewKey] = createSignal<
   string | null
 >(null);
@@ -511,30 +481,6 @@ export function deleteSavedDrillFromHistory(drillId: string): void {
     updatedAt: new Date().toISOString(),
     savedDrills: prev.savedDrills.filter((d) => d.id !== drillId),
   }));
-}
-
-/**
- * Explicitly merges non-empty guest local history into the active authenticated
- * account bucket ONLY after user confirmation.
- */
-export function importGuestHistoryIntoActiveAccount(
-  viewKey: string,
-): NimiMonkeytypeHistoryV1 {
-  const merged = mergeHistoryDocuments(accountHistory(), guestHistory());
-  setAccountHistorySignal(merged);
-  recordGuestImportDecision(viewKey, "imported");
-  setSyncMeta((prev) => ({
-    ...prev,
-    status: "unsynced",
-    testCount: merged.recentTests.length,
-    pbCount: Object.keys(merged.personalBests).length,
-    drillCount: merged.savedDrills.length,
-  }));
-  return merged;
-}
-
-export function keepGuestHistorySeparate(viewKey: string): void {
-  recordGuestImportDecision(viewKey, "kept-separate");
 }
 
 /** Reset helper for unit tests. */

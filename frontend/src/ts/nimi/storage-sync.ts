@@ -2,11 +2,11 @@ import type {
   NimiAppScope,
   NimiRequireRuntimeBlockedResult,
 } from "@nimiplatform/app-shell";
+import { isNimiStorageNotFoundError } from "@nimiplatform/sdk/app";
 import { sanitizeHistoryDocument } from "./history-store";
 import {
   guardNimiRuntime,
   isNimiConnectionRequiredResult,
-  isNotFoundError,
 } from "./runtime";
 import type { NimiMonkeytypeHistoryV1 } from "./types";
 
@@ -82,7 +82,7 @@ export async function saveHistoryToNimiPc(
     feature: "Save Typing History to Nimi PC",
     action: "storage",
   });
-  if (!guard.ok) {
+  if (isNimiConnectionRequiredResult(guard) || !guard.ok) {
     return { status: "connection-required", blocked: guard };
   }
 
@@ -143,7 +143,7 @@ export async function loadHistoryFromNimiPc(
     action: "storage",
     ...(options.silent ? { silent: true } : {}),
   });
-  if (!guard.ok) {
+  if (isNimiConnectionRequiredResult(guard) || !guard.ok) {
     return { status: "connection-required", blocked: guard };
   }
 
@@ -178,7 +178,7 @@ export async function loadHistoryFromNimiPc(
       storageKind: "json",
     };
   } catch (error) {
-    if (isNotFoundError(error)) {
+    if (isNimiStorageNotFoundError(error)) {
       return { status: "empty" };
     }
     if (isNimiConnectionRequiredResult(error)) {

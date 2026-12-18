@@ -79,9 +79,6 @@ export function App(): JSXElement {
       </Anime>
       <DevTools />
       <NoCssDetails />
-      {typeof document === "undefined" || !document.querySelector("nimi-shell") ? (
-        <nimi-shell app-id="io.github.nimiplatform.monkeytype"></nimi-shell>
-      ) : null}
       <NimiRuntimeBridge />
       <NimiCoachDrawer />
     </Providers>

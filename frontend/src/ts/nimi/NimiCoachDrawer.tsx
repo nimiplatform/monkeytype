@@ -16,24 +16,18 @@ import {
   isCoachDrawerOpen,
   lastGeneratedDrill,
   lastWeaknessSummary,
-  nimiSession,
   setCoachActiveTab,
   setLastGeneratedDrill,
-  setNimiSession,
 } from "./coach-state";
 import {
   deleteSavedDrillFromHistory,
   getActiveHistory,
-  getGuestHistory,
   getNimiSyncMeta,
   hydrateAccountHistoryFromRemote,
-  importGuestHistoryIntoActiveAccount,
-  keepGuestHistorySeparate,
   saveAiDrillToHistory,
   setNimiSyncMeta,
 } from "./history-store";
 import { loadPassageIntoCustomMode } from "./practice-loader";
-import { describeBlockedResult } from "./runtime";
 import { loadHistoryFromNimiPc, saveHistoryToNimiPc } from "./storage-sync";
 import type { NimiDrillStyle, ParsedCoachDrill, SavedAiDrill } from "./types";
 
@@ -163,10 +157,6 @@ export function NimiCoachDrawer(): JSXElement {
     setStreaming(false);
 
     if (outcome.status === "connection-required") {
-      setNotice({
-        kind: "info",
-        text: describeBlockedResult(outcome.blocked, "AI Weakness Typing Drill"),
-      });
       return;
     }
     if (outcome.status === "cancelled") {
@@ -222,10 +212,6 @@ export function NimiCoachDrawer(): JSXElement {
     setStreaming(false);
 
     if (outcome.status === "connection-required") {
-      setNotice({
-        kind: "info",
-        text: describeBlockedResult(outcome.blocked, "AI Custom Topic Drill"),
-      });
       return;
     }
     if (outcome.status === "cancelled") {
@@ -266,9 +252,7 @@ export function NimiCoachDrawer(): JSXElement {
     });
     setNotice({
       kind: "success",
-      text: nimiSession().connected
-        ? "Saved drill to account cache (click Save to Nimi PC in Sync tab to back up)."
-        : "Saved drill locally in Guest mode.",
+      text: "Saved drill to your practice library.",
     });
   };
 
@@ -280,13 +264,6 @@ export function NimiCoachDrawer(): JSXElement {
     setSyncBusy(false);
 
     if (result.status === "connection-required") {
-      setSyncNotice({
-        kind: "info",
-        text: describeBlockedResult(
-          result.blocked,
-          "Save Typing History to Nimi PC",
-        ),
-      });
       return;
     }
     if (result.status === "failed") {
@@ -321,13 +298,6 @@ export function NimiCoachDrawer(): JSXElement {
     setSyncBusy(false);
 
     if (result.status === "connection-required") {
-      setSyncNotice({
-        kind: "info",
-        text: describeBlockedResult(
-          result.blocked,
-          "Restore Typing History from Nimi PC",
-        ),
-      });
       return;
     }
     if (result.status === "empty") {
@@ -353,42 +323,12 @@ export function NimiCoachDrawer(): JSXElement {
     });
   };
 
-  const handleImportGuestData = (): void => {
-    const viewKey = nimiSession().viewKey;
-    if (viewKey === null || viewKey === "") return;
-    importGuestHistoryIntoActiveAccount(viewKey);
-    setNimiSession((prev) => ({ ...prev, pendingGuestImport: false }));
-    setSyncNotice({
-      kind: "success",
-      text: "Imported guest PBs, tests, and drills into this session. Click Save to Nimi PC to confirm backup.",
-    });
-  };
-
-  const handleKeepGuestSeparate = (): void => {
-    const viewKey = nimiSession().viewKey;
-    if (viewKey === null || viewKey === "") return;
-    keepGuestHistorySeparate(viewKey);
-    setNimiSession((prev) => ({ ...prev, pendingGuestImport: false }));
-    setSyncNotice({
-      kind: "info",
-      text: "Kept guest local history separate from your Nimi PC account.",
-    });
-  };
-
   const activeHistory = createMemo(() => getActiveHistory());
   const topPbs = createMemo(() =>
     Object.values(activeHistory().personalBests)
       .sort((a, b) => b.wpm - a.wpm)
       .slice(0, 6),
   );
-  const guestCounts = createMemo(() => {
-    const g = getGuestHistory();
-    return {
-      tests: g.recentTests.length,
-      pbs: Object.keys(g.personalBests).length,
-      drills: g.savedDrills.length,
-    };
-  });
 
   const tabButtonStyle = (active: boolean): Record<string, string> => ({
     background: active ? "var(--main-color)" : "var(--sub-alt-color)",
@@ -534,64 +474,6 @@ export function NimiCoachDrawer(): JSXElement {
               gap: "1rem",
             }}
           >
-            {/* Guest Import One-Time Prompt */}
-            <Show when={nimiSession().pendingGuestImport}>
-              <div
-                data-testid="nimi-guest-import-banner"
-                style={{
-                  background: "var(--sub-alt-color)",
-                  border: "1px solid var(--main-color)",
-                  "border-radius": "0.65rem",
-                  padding: "0.85rem",
-                  display: "flex",
-                  "flex-direction": "column",
-                  gap: "0.55rem",
-                }}
-              >
-                <div style={{ "font-size": "0.82rem", "font-weight": "600" }}>
-                  Local Guest History Detected
-                </div>
-                <div style={{ "font-size": "0.76rem", color: "var(--sub-color)" }}>
-                  Found {guestCounts().pbs} PB(s), {guestCounts().tests} test(s), and{" "}
-                  {guestCounts().drills} saved drill(s) from Guest Preview. Import them
-                  into your connected Nimi account or keep them separate?
-                </div>
-                <div style={{ display: "flex", gap: "0.5rem" }}>
-                  <button
-                    type="button"
-                    onClick={handleImportGuestData}
-                    style={{
-                      background: "var(--main-color)",
-                      color: "var(--bg-color)",
-                      border: "none",
-                      "border-radius": "0.45rem",
-                      padding: "0.4rem 0.7rem",
-                      "font-size": "0.76rem",
-                      "font-weight": "600",
-                      cursor: "pointer",
-                    }}
-                  >
-                    Import Guest Data
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleKeepGuestSeparate}
-                    style={{
-                      background: "transparent",
-                      color: "var(--text-color)",
-                      border: "1px solid var(--sub-color)",
-                      "border-radius": "0.45rem",
-                      padding: "0.4rem 0.7rem",
-                      "font-size": "0.76rem",
-                      cursor: "pointer",
-                    }}
-                  >
-                    Keep Separate
-                  </button>
-                </div>
-              </div>
-            </Show>
-
             {/* Tab 1: Targeted Weakness Drill */}
             <Show when={coachActiveTab() === "weakness"}>
               <div
@@ -1124,20 +1006,23 @@ export function NimiCoachDrawer(): JSXElement {
                   <span style={{ "font-weight": "700", "font-size": "0.86rem" }}>
                     Nimi PC History Sync
                   </span>
-                  <span style={{ "font-size": "0.74rem", color: "var(--main-color)" }}>
-                    {nimiSession().connected
-                      ? getNimiSyncMeta().status === "synced"
+                  <Show
+                    when={
+                      getNimiSyncMeta().status === "synced" ||
+                      getNimiSyncMeta().status === "unsynced"
+                    }
+                  >
+                    <span style={{ "font-size": "0.74rem", color: "var(--main-color)" }}>
+                      {getNimiSyncMeta().status === "synced"
                         ? "Synced"
-                        : getNimiSyncMeta().status === "unsynced"
-                          ? "Unsaved local changes"
-                          : "Ready"
-                      : "Guest Local Only"}
-                  </span>
+                        : "Unsaved changes"}
+                    </span>
+                  </Show>
                 </div>
                 <div style={{ "font-size": "0.76rem", color: "var(--sub-color)" }}>
-                  {nimiSession().connected
-                    ? `Connected as ${nimiSession().displayName ?? "Nimi account"} · Last confirmed sync: ${formatShortTime(getNimiSyncMeta().lastSyncedAt)}`
-                    : "Your personal bests, session history, and saved drills are stored locally in this browser. Connect Nimi PC to back up explicitly."}
+                  {getNimiSyncMeta().lastSyncedAt !== null
+                    ? `Last synced with Nimi PC: ${formatShortTime(getNimiSyncMeta().lastSyncedAt)}`
+                    : "Back up or restore your personal bests, recent tests, and saved drills with Nimi PC."}
                 </div>
                 <div style={{ display: "flex", gap: "0.5rem" }}>
                   <button
