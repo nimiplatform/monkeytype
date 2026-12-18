@@ -7,6 +7,7 @@ import {
   createHotkeys as registerHotkeys,
 } from "@tanstack/solid-hotkeys";
 import { isAnyPopupVisible } from "../../utils/misc";
+import { shouldIgnoreGlobalTypingKey } from "../../nimi/keyboard-guard";
 
 export const NoKey = "" as Hotkey;
 
@@ -65,6 +66,9 @@ function handleHotkeyOnInteractiveElement(
   e: KeyboardEvent,
   { hotkey }: HotkeyCallbackContext,
 ): boolean {
+  if (shouldIgnoreGlobalTypingKey(e)) {
+    return true;
+  }
   if (
     (hotkey === "Tab" || hotkey === "Enter") &&
     isInteractiveElementFocused()

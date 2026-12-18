@@ -5,6 +5,8 @@ import * as MerchBanner from "./elements/merch-banner";
 import * as Psa from "./elements/psa";
 import { startAuth } from "./auth/actions";
 import { firebaseAuthProvider } from "./auth/providers/firebase";
+import { initOfflineAuth } from "./auth/system";
+import { isNimiRuntimeBuild } from "./nimi/asset-url";
 import { initConnection } from "./states/connection";
 import { setAppReady, setVersion } from "./states/core";
 import { showModal } from "./states/modals";
@@ -17,6 +19,16 @@ import { fetchLatestVersion } from "./utils/version";
 export async function boot(): Promise<void> {
   // before awaiting: PSAs show on the first auth state change
   initConnection();
+
+  if (isNimiRuntimeBuild()) {
+    const configLoaded = loadFromLocalStorage();
+    initOfflineAuth();
+    await configLoaded;
+    setAppReady(true);
+    unregisterServiceWorkers();
+    return;
+  }
+
   Psa.init();
 
   const configLoaded = loadFromLocalStorage();
@@ -45,6 +57,19 @@ export async function boot(): Promise<void> {
   void ServerConfiguration.sync();
 
   registerServiceWorker();
+}
+
+function unregisterServiceWorkers(): void {
+  if ("serviceWorker" in navigator) {
+    void navigator.serviceWorker
+      .getRegistrations()
+      .then((registrations) => {
+        for (const registration of registrations) {
+          void registration.unregister();
+        }
+      })
+      .catch(() => undefined);
+  }
 }
 
 function registerServiceWorker(): void {

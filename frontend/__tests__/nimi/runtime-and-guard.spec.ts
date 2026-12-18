@@ -1,0 +1,189 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { NimiShellElement } from "@nimiplatform/app-shell";
+import {
+  isNimiCoachOpen,
+  setNimiCoachOpenFlag,
+  shouldIgnoreGlobalTypingKey,
+} from "../../src/ts/nimi/keyboard-guard";
+import {
+  getActiveNimiOperationCount,
+  isNotFoundError,
+  registerActiveNimiOperation,
+  setRequireRuntimeOverride,
+  startPassiveNimiShellObserver,
+} from "../../src/ts/nimi/runtime";
+
+function createMockShell(initialScope: { viewKey: string } | null = null): {
+  shell: NimiShellElement;
+  emit: (name: string, detail?: unknown) => void;
+  setScope: (scope: { viewKey: string } | null) => void;
+  openCenterSpy: ReturnType<typeof vi.fn>;
+  requireRuntimeSpy: ReturnType<typeof vi.fn>;
+} {
+  const target = new EventTarget();
+  let scope = initialScope;
+  const openCenterSpy = vi.fn();
+  const requireRuntimeSpy = vi.fn();
+
+  const shell = {
+    ready: true,
+    get scope() {
+      return scope;
+    },
+    get snapshot() {
+      return {
+        identity: scope
+          ? {
+              status: "signed-in",
+              viewKey: scope.viewKey,
+              user: { displayName: "Typist" },
+            }
+          : { status: "signed-out" },
+        runtime: scope ? { status: "connected" } : { status: "disconnected" },
+      };
+    },
+    getSlotState: vi.fn(() => null),
+    openCenter: openCenterSpy,
+    requireRuntime: requireRuntimeSpy,
+    addEventListener: target.addEventListener.bind(target),
+    removeEventListener: target.removeEventListener.bind(target),
+  } as unknown as NimiShellElement;
+
+  return {
+    shell,
+    emit: (name: string, detail?: unknown) => {
+      target.dispatchEvent(new CustomEvent(name, { detail }));
+    },
+    setScope: (next: { viewKey: string } | null) => {
+      scope = next;
+    },
+    openCenterSpy,
+    requireRuntimeSpy,
+  };
+}
+
+describe("Nimi passive startup, keyboard guard, and scope lifecycle", () => {
+  afterEach(() => {
+    setNimiCoachOpenFlag(false);
+    setRequireRuntimeOverride(null);
+  });
+
+  it("stays silent on cold guest-preview startup without calling requireRuntime or openCenter", async () => {
+    const mock = createMockShell(null);
+    const guardSpy = vi.fn();
+    setRequireRuntimeOverride(guardSpy);
+
+    const states: { connected: boolean; viewKey: string | null }[] = [];
+    const clearedReasons: string[] = [];
+
+    const stop = startPassiveNimiShellObserver({
+      onStateChange: (s) =>
+        states.push({ connected: s.connected, viewKey: s.viewKey }),
+      onScopeCleared: (r) => clearedReasons.push(r),
+      resolveShell: async () => mock.shell,
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(states.length).toBeGreaterThan(0);
+    expect(states.at(-1)).toEqual({ connected: false, viewKey: null });
+    expect(mock.openCenterSpy).not.toHaveBeenCalled();
+    expect(mock.requireRuntimeSpy).not.toHaveBeenCalled();
+    expect(guardSpy).not.toHaveBeenCalled();
+    expect(clearedReasons).toEqual([]);
+
+    stop();
+  });
+
+  it("aborts in-flight operations and notifies cleanup on scope-null, account switch, and nimi:revoked", async () => {
+    const mock = createMockShell({ viewKey: "acct-alpha" });
+    const cleared: string[] = [];
+    const connected: string[] = [];
+
+    const stop = startPassiveNimiShellObserver({
+      onStateChange: () => undefined,
+      onScopeCleared: (r) => cleared.push(r),
+      onAccountConnected: (vk) => connected.push(vk),
+      resolveShell: async () => mock.shell,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(connected).toEqual(["acct-alpha"]);
+
+    const cancel1 = vi.fn();
+    registerActiveNimiOperation(cancel1);
+    expect(getActiveNimiOperationCount()).toBe(1);
+
+    mock.setScope({ viewKey: "acct-beta" });
+    mock.emit("nimi:scope-change", {
+      scope: { viewKey: "acct-beta" },
+      viewKey: "acct-beta",
+    });
+    expect(cancel1).toHaveBeenCalledTimes(1);
+    expect(cleared).toContain("account-switched");
+    expect(connected).toContain("acct-beta");
+
+    const cancel2 = vi.fn();
+    registerActiveNimiOperation(cancel2);
+    mock.setScope(null);
+    mock.emit("nimi:revoked");
+    expect(cancel2).toHaveBeenCalledTimes(1);
+    expect(cleared).toContain("revoked");
+
+    const cancel3 = vi.fn();
+    registerActiveNimiOperation(cancel3);
+    mock.emit("nimi:scope-change", { scope: null, viewKey: null });
+    expect(cancel3).toHaveBeenCalledTimes(1);
+    expect(cleared).toContain("scope-null");
+
+    stop();
+  });
+
+  it("guards global typing handlers when coach drawer or nimi-shell/inputs are active, without blocking wordsInput", () => {
+    const wordsInput = document.createElement("textarea");
+    wordsInput.id = "wordsInput";
+    document.body.appendChild(wordsInput);
+
+    const normalEvent = new KeyboardEvent("keydown", { key: "a" });
+    Object.defineProperty(normalEvent, "target", { value: wordsInput });
+
+    expect(isNimiCoachOpen()).toBe(false);
+    expect(shouldIgnoreGlobalTypingKey(normalEvent)).toBe(false);
+
+    // Drawer open blocks global typing capture completely
+    setNimiCoachOpenFlag(true);
+    expect(isNimiCoachOpen()).toBe(true);
+    expect(shouldIgnoreGlobalTypingKey(normalEvent)).toBe(true);
+    setNimiCoachOpenFlag(false);
+
+    // Textarea inside drawer / form input blocks global typing capture
+    const topicBox = document.createElement("textarea");
+    const inputEvent = new KeyboardEvent("keydown", { key: "r" });
+    Object.defineProperty(inputEvent, "target", { value: topicBox });
+    expect(shouldIgnoreGlobalTypingKey(inputEvent)).toBe(true);
+
+    // Composed path inside <nimi-shell> shadow DOM blocks global typing capture
+    const shellHost = document.createElement("nimi-shell");
+    const shadowEvent = new KeyboardEvent("keydown", { key: "k" });
+    Object.defineProperty(shadowEvent, "composedPath", {
+      value: () => [document.createElement("div"), shellHost, document.body],
+    });
+    expect(shouldIgnoreGlobalTypingKey(shadowEvent)).toBe(true);
+
+    wordsInput.remove();
+  });
+
+  it("recognizes hyphenated BridgeError not-found as well as standard 404/ENOENT errors", () => {
+    const bridgeErr = Object.assign(new Error("not-found"), {
+      name: "BridgeError",
+      code: "not-found",
+    });
+    expect(isNotFoundError(bridgeErr)).toBe(true);
+    expect(isNotFoundError({ status: 404 })).toBe(true);
+    expect(isNotFoundError({ code: "NOT_FOUND" })).toBe(true);
+    expect(isNotFoundError({ message: "ENOENT: no such file" })).toBe(true);
+    expect(isNotFoundError({ code: "permission-denied", message: "forbidden" })).toBe(false);
+  });
+});

@@ -3,6 +3,12 @@ import { format } from "date-fns/format";
 import { JSXElement, Match, onMount, Show, Switch } from "solid-js";
 
 import { isAuthenticated } from "../../../../auth/state";
+import { isNimiRuntimeBuild } from "../../../../nimi/asset-url";
+import {
+  lastTestIsLocalPb,
+  nimiSession,
+  openCoachDrawer,
+} from "../../../../nimi/coach-state";
 import { getConfig } from "../../../../config/store";
 import { useRefWithUtils } from "../../../../hooks/useRefWithUtils";
 import { getUserData } from "../../../../queries/user";
@@ -117,6 +123,27 @@ export function TestResult(props: {
 }
 
 function LoginPrompt(): JSXElement {
+  if (isNimiRuntimeBuild()) {
+    return (
+      <Show when={!getIsScreenshotting()}>
+        <div class="mb-4 text-center text-sub text-xs">
+          <Show when={lastTestIsLocalPb()}>
+            <span class="mr-2 font-semibold text-main">New Local PB!</span>
+          </Show>
+          <button
+            type="button"
+            tabIndex={-1}
+            class="underline hover:text-text"
+            onClick={() => openCoachDrawer("sync")}
+          >
+            {nimiSession().connected
+              ? "Save to Nimi PC"
+              : "View local PBs & Nimi PC sync"}
+          </button>
+        </div>
+      </Show>
+    );
+  }
   return (
     <Show when={!isAuthenticated() && !getIsScreenshotting()}>
       <div class="mb-4 text-center text-sub">

@@ -11,6 +11,7 @@ import {
   COMPATIBILITY_CHECK_HEADER,
 } from "@monkeytype/contracts";
 import { addBanner } from "../../states/banners";
+import { isNimiRuntimeBuild } from "../../nimi/asset-url";
 
 let bannerShownThisSession = false;
 
@@ -28,6 +29,13 @@ function buildApi(timeout: number): (args: ApiFetcherArgs) => Promise<{
   headers: Headers;
 }> {
   return async (request: ApiFetcherArgs) => {
+    if (isNimiRuntimeBuild()) {
+      return {
+        status: 503,
+        body: { message: "Monkeytype cloud backend is disabled in Nimi offline mode" },
+        headers: new Headers(),
+      };
+    }
     try {
       const token = await getIdToken();
       if (token !== null) {

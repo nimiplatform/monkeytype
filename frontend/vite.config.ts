@@ -7,6 +7,8 @@ import {
   CSSOptions,
 } from "vite";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { nimiAppVitePlugin } from "@nimiplatform/app-tools/vite";
 import injectHTML from "vite-plugin-html-inject";
 import childProcess from "child_process";
 import autoprefixer from "autoprefixer";
@@ -16,18 +18,20 @@ import { fontPreview } from "./vite-plugins/font-preview";
 import { envConfig } from "./vite-plugins/env-config";
 import { languageHashes } from "./vite-plugins/language-hashes";
 import { minifyJson } from "./vite-plugins/minify-json";
+import { nimiLanguageBudgetPlugin } from "./vite-plugins/nimi-language-budget";
 import { versionFile } from "./vite-plugins/version-file";
 import { oxlintChecker } from "./vite-plugins/oxlint-checker";
 import { injectPreload } from "./vite-plugins/inject-preload";
 import Inspect from "vite-plugin-inspect";
 import { ViteMinifyPlugin } from "vite-plugin-minify";
-import { VitePWA } from "vite-plugin-pwa";
-import { sentryVitePlugin } from "@sentry/vite-plugin";
 import { KnownFontName } from "@monkeytype/schemas/fonts";
 import solidPlugin from "vite-plugin-solid";
 import devtools from "solid-devtools/vite";
 import tailwindcss from "@tailwindcss/vite";
 import { workspacePackagesAlias } from "./vite-plugins/workspace-packages";
+
+const frontendDir = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(frontendDir, "..");
 
 function getFontsConfig(): string {
   return `\n${Object.keys(Fonts)
@@ -88,16 +92,20 @@ function sassList(values) {
 
 function getPlugins({
   isDevelopment,
+  isWebCarrier,
   env,
-  useSentry,
 }: {
   isDevelopment: boolean;
+  isWebCarrier: boolean;
   env: Record<string, string>;
-  useSentry: boolean;
 }): PluginOption[] {
   const clientVersion = getClientVersion(isDevelopment);
 
   const plugins: PluginOption[] = [
+    nimiAppVitePlugin({
+      root: repoRoot,
+      ...(isWebCarrier ? { env: { NIMI_APP_CARRIER: "web" } } : {}),
+    }),
     envConfig({ isDevelopment, clientVersion, env }),
     languageHashes({ skip: isDevelopment }),
     injectHTML() as PluginOption,
@@ -113,7 +121,7 @@ function getPlugins({
     oxlintChecker({
       debounceDelay: 125,
       typeAware: true,
-      overlay: isDevelopment,
+      overlay: false,
     }),
     Inspect(),
   ];
@@ -123,72 +131,9 @@ function getPlugins({
     fontawesomeSubset(),
     versionFile({ clientVersion }),
     ViteMinifyPlugin(),
-    VitePWA({
-      // injectRegister: "networkfirst",
-      injectRegister: null,
-      registerType: "autoUpdate",
-      manifest: {
-        short_name: "Monkeytype",
-        name: "Monkeytype",
-        start_url: "/",
-        icons: [
-          {
-            src: "/images/icons/maskable_icon_x512.png",
-            sizes: "512x512",
-            type: "image/png",
-            purpose: "maskable",
-          },
-          {
-            src: "/images/icons/general_icon_x512.png",
-            sizes: "512x512",
-            type: "image/png",
-            purpose: "any",
-          },
-        ],
-        background_color: "#323437",
-        display: "standalone",
-        theme_color: "#323437",
-      },
-      manifestFilename: "manifest.json",
-      workbox: {
-        clientsClaim: true,
-        cleanupOutdatedCaches: true,
-        globIgnores: ["**/.*"],
-        globPatterns: [],
-        navigateFallback: "",
-        runtimeCaching: [
-          {
-            urlPattern: (options) => {
-              const isApi = options.url.hostname === "api.monkeytype.com";
-              return options.sameOrigin && !isApi;
-            },
-            handler: "NetworkFirst",
-            options: {},
-          },
-          {
-            urlPattern: (options) => {
-              //disable caching for version.json
-              return options.url.pathname === "/version.json";
-            },
-            handler: "NetworkOnly",
-            options: {},
-          },
-        ],
-      },
-    }),
-    useSentry
-      ? sentryVitePlugin({
-          authToken: env["SENTRY_AUTH_TOKEN"],
-          org: "monkeytype",
-          project: "frontend",
-          release: {
-            name: clientVersion,
-          },
-          applicationKey: "monkeytype-frontend",
-        })
-      : null,
     injectPreload(),
     minifyJson(),
+    nimiLanguageBudgetPlugin(),
   ];
 
   return [...plugins, ...(isDevelopment ? devPlugins : prodPlugins)].filter(
@@ -198,22 +143,22 @@ function getPlugins({
 
 function getBuildOptions({
   enableSourceMaps,
+  outDir,
 }: {
   enableSourceMaps: boolean;
+  outDir: string;
 }): BuildEnvironmentOptions {
   return {
     sourcemap: enableSourceMaps,
     emptyOutDir: true,
-    outDir: "../dist",
+    outDir,
     assetsInlineLimit: 0, //dont inline small files as data
     rolldownOptions: {
       input: {
-        monkeytype: path.resolve(__dirname, "src/index.html"),
-        email: path.resolve(__dirname, "src/email-handler.html"),
-        privacy: path.resolve(__dirname, "src/privacy-policy.html"),
-        security: path.resolve(__dirname, "src/security-policy.html"),
-        terms: path.resolve(__dirname, "src/terms-of-service.html"),
-        404: path.resolve(__dirname, "src/404.html"),
+        monkeytype: path.resolve(frontendDir, "src/index.html"),
+        privacy: path.resolve(frontendDir, "src/privacy-policy.html"),
+        security: path.resolve(frontendDir, "src/security-policy.html"),
+        terms: path.resolve(frontendDir, "src/terms-of-service.html"),
       },
       output: {
         assetFileNames: (assetInfo) => {
@@ -328,44 +273,42 @@ function getCssOptions({
 }
 
 export default defineConfig(({ mode }): UserConfig => {
-  const env = loadEnv(mode, process.cwd(), "");
-  const useSentry = env["SENTRY"] !== undefined;
-  const isDevelopment = mode !== "production";
-
-  if (!isDevelopment) {
-    if (env["RECAPTCHA_SITE_KEY"] === undefined) {
-      throw new Error(`${mode}: RECAPTCHA_SITE_KEY is not defined`);
-    }
-    if (useSentry && env["SENTRY_AUTH_TOKEN"] === undefined) {
-      throw new Error(`${mode}: SENTRY_AUTH_TOKEN is not defined`);
-    }
-  }
+  const env = loadEnv(mode, frontendDir, "");
+  const isWebCarrier =
+    mode === "web" ||
+    mode === "web-release" ||
+    process.env["NIMI_APP_CARRIER"] === "web";
+  const isDevelopment = mode === "development" || mode === "test";
+  const outDir = path.resolve(frontendDir, isWebCarrier ? "dist-web" : "dist");
 
   return {
-    plugins: getPlugins({ isDevelopment, useSentry: useSentry, env }),
-    build: getBuildOptions({ enableSourceMaps: useSentry }),
+    base: isDevelopment || isWebCarrier ? "/" : "./",
+    plugins: getPlugins({ isDevelopment, isWebCarrier, env }),
+    build: getBuildOptions({ enableSourceMaps: false, outDir }),
     css: getCssOptions({ isDevelopment }),
+    define: {
+      "import.meta.env.VITE_NIMI_MODE": JSON.stringify("1"),
+    },
     server: {
-      open: env["SERVER_OPEN"] !== "false",
-      port: 3000,
-      host: env["BACKEND_URL"] !== undefined,
+      open: false,
+      port: 4416,
+      host: "127.0.0.1",
     },
     resolve: {
       alias: [
         ...workspacePackagesAlias,
-        ...(isDevelopment
-          ? []
-          : [
-              {
-                find: /\/constants\/firebase-config$/,
-                replacement: "/constants/firebase-config-live",
-              },
-            ]),
+        {
+          find: /\/constants\/firebase-config$/,
+          replacement: path.resolve(
+            frontendDir,
+            "src/ts/constants/firebase-config-example.ts",
+          ),
+        },
       ],
     },
     clearScreen: false,
-    root: "src",
-    publicDir: "../static",
+    root: path.resolve(frontendDir, "src"),
+    publicDir: path.resolve(frontendDir, "static"),
     optimizeDeps: {
       exclude: ["@fortawesome/fontawesome-free"],
     },

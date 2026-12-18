@@ -20,6 +20,8 @@ import {
 import { showModal } from "../../../states/modals";
 import { getRoutePage } from "../../../states/router";
 import { isFocusMode } from "../../../states/test";
+import { isNimiRuntimeBuild } from "../../../nimi/asset-url";
+import { openCoachDrawer } from "../../../nimi/coach-state";
 import { restartTest } from "../../../test/test-logic";
 import { cn } from "../../../utils/cn";
 import { getLevelFromTotalXp } from "../../../utils/levels";
@@ -76,8 +78,9 @@ export function Nav(): JSXElement {
   });
 
   const serverConfig = useQuery(() => getServerConfigurationQueryOptions());
+  const isNimi = isNimiRuntimeBuild();
   const showLoginButton = (): boolean =>
-    serverConfig.data?.users.signUp ?? true;
+    !isNimi && (serverConfig.data?.users.signUp ?? true);
 
   return (
     <nav class={cn("z-5 flex w-full items-center gap-1 md:gap-2")}>
@@ -96,18 +99,20 @@ export function Nav(): JSXElement {
           if (getRoutePage() === "test") void restartTest();
         }}
       />
-      <Button
-        variant="text"
-        fa={{
-          icon: "fa-crown",
-          fixedWidth: true,
-        }}
-        dataset={{
-          "data-nav-item": "leaderboards",
-        }}
-        class={buttonClass()}
-        to="/leaderboards"
-      />
+      <Show when={!isNimi}>
+        <Button
+          variant="text"
+          fa={{
+            icon: "fa-crown",
+            fixedWidth: true,
+          }}
+          dataset={{
+            "data-nav-item": "leaderboards",
+          }}
+          class={buttonClass()}
+          to="/leaderboards"
+        />
+      </Show>
       <Button
         variant="text"
         fa={{
@@ -136,22 +141,40 @@ export function Nav(): JSXElement {
       <Button
         variant="text"
         fa={{
-          icon: "fa-bell",
+          icon: "fa-robot",
           fixedWidth: true,
         }}
+        balloon={{
+          text: "AI Typing Coach & PC Sync",
+          position: "down",
+        }}
         dataset={{
-          "data-nav-item": "alerts",
+          "data-nav-item": "nimi-coach",
         }}
-        onClick={() => {
-          showModal("Alerts");
-        }}
-        class={cn(buttonClass(), "relative")}
-      >
-        <NotificationBubble
-          variant="fromCorner"
-          show={showAlertsNotificationBubble()}
-        />
-      </Button>
+        onClick={() => openCoachDrawer("weakness")}
+        class={buttonClass()}
+      />
+      <Show when={!isNimi}>
+        <Button
+          variant="text"
+          fa={{
+            icon: "fa-bell",
+            fixedWidth: true,
+          }}
+          dataset={{
+            "data-nav-item": "alerts",
+          }}
+          onClick={() => {
+            showModal("Alerts");
+          }}
+          class={cn(buttonClass(), "relative")}
+        >
+          <NotificationBubble
+            variant="fromCorner"
+            show={showAlertsNotificationBubble()}
+          />
+        </Button>
+      </Show>
       <AnimePresence exitBeforeEnter>
         <Show
           when={getUserData()}

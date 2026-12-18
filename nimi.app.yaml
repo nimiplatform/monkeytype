@@ -1,0 +1,53 @@
+schema_version: 2
+app_id: io.github.nimiplatform.monkeytype
+profile: standalone
+manifest_role: submitted-input
+carriers:
+  - managed-web
+  - web
+locales:
+  en:
+    display_name: Monkeytype
+    summary: Minimalistic, highly customizable typing test with local wordlists, quotes, themes, WPM/consistency charts, Nimi AI Typing Coach, and Nimi PC history sync.
+  zh:
+    display_name: Monkeytype
+    summary: 极简高可定制打字测速与练习工具，内置多语种词库、名言、主题与 WPM/稳定性图表，并集成 Nimi AI 打字教练与 Nimi PC 历史记录同步。
+surface_tone: auto
+access_mode: guest-preview
+public_slug: monkeytype
+routing_mode: spa
+app_access:
+  - runtime.consume
+ai_slots:
+  - slot_id: coach
+    capability_contract: text.generate
+    label: AI Typing Coach & Drill Generator
+    description: Analyzes recent missed keys, weak bigrams, and slow characters to stream custom typing passages (prose, code, or quotes) with ergonomic and accuracy coaching.
+    required: true
+remote_access:
+  mode: direct
+storage_policy:
+  kind: nimi-mediated-default
+build:
+  output_dir: frontend/dist
+  build_command: pnpm run build
+  test_command: pnpm run test:app
+  targets:
+    desktop-universal:
+      payload_path: frontend/dist
+      runtime_entry: payload/index.html
+      build_command: pnpm run build
+    web:
+      payload_path: frontend/dist-web
+      runtime_entry: payload/index.html
+      build_command: pnpm run build:web
+local_development:
+  electron:
+    renderer_origin: http://127.0.0.1:4416
+  web:
+    command: pnpm run dev:web
+    local_port: 4416
+metadata:
+  icon: assets/icon.png
+  homepage_url: https://github.com/nimiplatform/monkeytype
+  support_url: https://github.com/nimiplatform/monkeytype/issues

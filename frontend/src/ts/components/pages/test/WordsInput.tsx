@@ -36,6 +36,7 @@ import {
 import { cn } from "../../../utils/cn";
 import { isDevEnvironment } from "../../../utils/env";
 import { isAnyPopupVisible } from "../../../utils/misc";
+import { shouldIgnoreGlobalTypingKey } from "../../../nimi/keyboard-guard";
 import { focusWordsEvent } from "./focus-words";
 
 /**
@@ -156,6 +157,7 @@ function autofocusWords(e: KeyboardEvent): void {
   }
 
   if (isTestFinished() || isWordsInputFocused()) return;
+  if (shouldIgnoreGlobalTypingKey(e)) return;
   // checked last, isAnyPopupVisible is a bit expensive
   if (
     ["Enter", " ", "Escape", "Tab", ...ModifierKeys].includes(e.key) ||

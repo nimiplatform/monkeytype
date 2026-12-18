@@ -2,6 +2,7 @@ import type { Howl } from "howler";
 import { PlaySoundOnError } from "@monkeytype/schemas/configs";
 import { getConfig } from "../config/store";
 import { randomElementFromArray } from "../utils/arrays";
+import { resolveAssetUrl } from "../nimi/asset-url";
 import { getHowl, getHowlerModule, playFromStart } from "./howler";
 
 type ErrorSounds = Record<Exclude<PlaySoundOnError, "off">, Howl[]>;
@@ -11,12 +12,12 @@ let errorSounds: ErrorSounds | null = null;
 export async function initErrorSounds(): Promise<ErrorSounds> {
   if (errorSounds !== null) return errorSounds;
   errorSounds = {
-    1: [await getHowl("../sounds/error1/1.wav")],
-    2: [await getHowl("../sounds/error2/1.wav")],
-    3: [await getHowl("../sounds/error3/1.wav")],
+    1: [await getHowl(resolveAssetUrl("sounds/error1/1.wav"))],
+    2: [await getHowl(resolveAssetUrl("sounds/error2/1.wav"))],
+    3: [await getHowl(resolveAssetUrl("sounds/error3/1.wav"))],
     4: [
-      await getHowl("../sounds/error4/1.wav"),
-      await getHowl("../sounds/error4/2.wav"),
+      await getHowl(resolveAssetUrl("sounds/error4/1.wav")),
+      await getHowl(resolveAssetUrl("sounds/error4/2.wav")),
     ],
   };
   (await getHowlerModule()).Howler.volume(getConfig.soundVolume);

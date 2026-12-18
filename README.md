@@ -25,6 +25,8 @@
 
 # About
 
+> **Nimi App Adaptation (`nimi` branch):** Adapted for Nimi Desktop (`managed-web`) and Hosted Web (`web`) from upstream [`monkeytypegame/monkeytype`](https://github.com/monkeytypegame/monkeytype) (GPL-3.0, baseline commit `c42c0311532b84fa892cc46b72fab4a700f3dc13`). Runs 100% locally/offline in Guest Preview mode with zero required Firebase or cloud backend login, adds a collapsible **Nimi AI Typing Coach** (`coach` slot) for weakness drills and custom topic/code passages, and supports explicit **Nimi PC History Sync** (`monkeytype/v1/history.json`) with strict guest/account isolation.
+
 Monkeytype is a minimalistic and customizable [typing test](https://www.monkeytype.com). It features many test modes, an account system to save your typing speed history, and user-configurable features such as themes, sounds, a smooth caret, and more. Monkeytype attempts to emulate a natural typing experience during a typing test by unobtrusively presenting the text prompts and displaying typed characters in place, providing straightforward, real-time feedback on typos, speed, and accuracy.
 
 # Features

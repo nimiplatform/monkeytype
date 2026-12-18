@@ -1,4 +1,5 @@
 import { envConfig } from "virtual:env-config";
+import { isNimiRuntimeBuild } from "../nimi/asset-url";
 
 async function getSentry(): Promise<typeof import("@sentry/browser")> {
   return await import("@sentry/browser");
@@ -9,6 +10,7 @@ let debug = false;
 let activated = false;
 
 export async function activateSentry(): Promise<void> {
+  if (isNimiRuntimeBuild()) return;
   if (activated) {
     console.warn("Sentry already activated");
     return;

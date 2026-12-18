@@ -5,6 +5,7 @@ import {
   getApps,
   initializeApp,
 } from "firebase/app";
+import { isNimiRuntimeBuild } from "../nimi/asset-url";
 
 let appPromise: Promise<FirebaseApp> | undefined;
 
@@ -21,7 +22,12 @@ export async function getFirebaseApp(): Promise<FirebaseApp> {
 }
 
 async function loadApp(): Promise<FirebaseApp> {
-  const { firebaseConfig } = (await import("../constants/firebase-config")) as {
+  if (isNimiRuntimeBuild()) {
+    throw new Error("Firebase is disabled in Nimi offline mode");
+  }
+  const { firebaseConfig } = (await import(
+    "../constants/firebase-config-example"
+  )) as {
     firebaseConfig: FirebaseOptions;
   };
   return getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();

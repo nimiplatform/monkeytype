@@ -5,6 +5,7 @@ import {
   setAnalyticsCollectionEnabled,
 } from "firebase/analytics";
 import { getFirebaseApp } from "./firebase-app";
+import { isNimiRuntimeBuild } from "../nimi/asset-url";
 import { createErrorMessage } from "../utils/error";
 
 let analytics: AnalyticsType | undefined;
@@ -15,6 +16,7 @@ export async function logAnalyticsEvent(
   eventName: string,
   params?: Record<string, string>,
 ): Promise<void> {
+  if (isNimiRuntimeBuild()) return;
   if (analytics === undefined) {
     console.log("Analytics unavailable");
     return;
@@ -27,6 +29,7 @@ export async function logAnalyticsEvent(
 }
 
 export async function activateAnalytics(): Promise<void> {
+  if (isNimiRuntimeBuild()) return;
   if (activated) {
     console.warn("Analytics already activated");
     return;

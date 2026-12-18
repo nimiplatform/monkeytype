@@ -1,4 +1,5 @@
 import { PlaySoundOnClick } from "@monkeytype/schemas/configs";
+import { resolveAssetUrl } from "../nimi/asset-url";
 
 export const soundsConfig: SoundConfigType = {
   1: { numberOfSounds: 3 },
@@ -78,7 +79,9 @@ function extractClickSounds(
         const config = cfg as ClickSoundConfig;
         const fullConfig = new Array(config.numberOfSounds)
           .fill(0)
-          .map((_, index) => `../sounds/click${key}/${index + 1}.wav`);
+          .map((_, index) =>
+            resolveAssetUrl(`sounds/click${key}/${index + 1}.wav`),
+          );
         return [key, fullConfig];
       }),
   );

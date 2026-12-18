@@ -4,22 +4,24 @@ packages:
   - packages/*
   - frontend/storybook
 
-allowBuilds:
-  "@firebase/util": true
-  "@fortawesome/fontawesome-free": true
-  "@parcel/watcher": true
-  "@sentry/cli": true
-  bcrypt: true
-  core-js: true
-  cpu-features: true
-  esbuild: true
-  msgpackr-extract: true
-  protobufjs: true
-  re2: true
-  ssh2: true
+onlyBuiltDependencies:
+  - "@firebase/util"
+  - "@fortawesome/fontawesome-free"
+  - "@parcel/watcher"
+  - "@sentry/cli"
+  - bcrypt
+  - core-js
+  - cpu-features
+  - esbuild
+  - msgpackr-extract
+  - protobufjs
+  - re2
+  - ssh2
 
 overrides:
   "postcss": "8.5.8"
+  "@nimiplatform/app-shell": "file:../../../nimi/.local/tarballs/nimiplatform-app-shell-0.26.0.tgz"
+  "@nimiplatform/app-tools": "file:../../../nimi/.local/tarballs/nimiplatform-app-tools-0.17.0.tgz"
 engineStrict: true
 saveExact: true
 savePrefix: ""

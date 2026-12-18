@@ -50,6 +50,7 @@ build/Release
 node_modules
 # vite cache of worktrees linked by scripts/setup-worktree.sh
 .vite-worktree/
+**/.vite/
 node_modules_bak/
 
 # Optional npm cache directory
@@ -144,3 +145,7 @@ frontend/scripts/keylog-report.ts
 
 # private anticheat repo, cloned here for local development
 backend/src/anticheat/private/
+
+# Nimi local verification and packaged archives
+.nimi/local/
+*.nimiapp

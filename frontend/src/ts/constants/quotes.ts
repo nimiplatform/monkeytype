@@ -3,6 +3,7 @@ import { QuoteData, QuoteDataQuote } from "@monkeytype/schemas/quotes";
 import { tryCatch } from "@monkeytype/util/trycatch";
 import { RequiredProperties } from "../utils/misc";
 import { cachedFetchJson } from "../utils/json-data";
+import { resolveAssetUrl } from "../nimi/asset-url";
 import { removeLanguageSize } from "../utils/strings";
 
 export type Quote = QuoteDataQuote & {
@@ -66,7 +67,7 @@ export async function getLanguageQuotes(
   if (cached?.language === quotesLang) return cached.quotes;
 
   const { data, error } = await tryCatch(
-    cachedFetchJson<QuoteData>(`quotes/${quotesLang}.json`),
+    cachedFetchJson<QuoteData>(resolveAssetUrl(`quotes/${quotesLang}.json`)),
   );
   if (error) {
     if (

@@ -27,6 +27,14 @@ let provider: AuthProvider | undefined;
  */
 let holdUserChanges = false;
 
+/** Marks Monkeytype's upstream cloud auth cleanly disabled (used in local Nimi mode). */
+export function initOfflineAuth(): void {
+  provider = undefined;
+  setProviderAuthMethods([]);
+  setAuthAvailable(false);
+  setUserState(null);
+}
+
 /**
  * Starts the provider; resolves once it reported the first auth state, or
  * failed to start (auth is then unavailable).

@@ -5,6 +5,7 @@ import { createMemo, For, JSXElement, Show } from "solid-js";
 import { getConfig } from "../../config/store";
 import { useBodyClasses } from "../../hooks/useBodyClasses";
 import { getIsScreenshotting } from "../../states/core";
+import { resolveAssetUrl } from "../../nimi/asset-url";
 import { getAppliedFunboxes } from "../../states/test";
 
 /**
@@ -35,12 +36,16 @@ export function Funbox(): JSXElement {
           <Link
             rel="stylesheet"
             class="funBoxTheme"
-            href={`funbox/${fb.name}.css`}
+            href={resolveAssetUrl(`funbox/${fb.name}.css`)}
           />
         )}
       </For>
       <Show when={isCrt()}>
-        <Link rel="stylesheet" id="globalFunBoxTheme" href="funbox/crt.css" />
+        <Link
+          rel="stylesheet"
+          id="globalFunBoxTheme"
+          href={resolveAssetUrl("funbox/crt.css")}
+        />
         <div id="scanline"></div>
       </Show>
     </MetaProvider>

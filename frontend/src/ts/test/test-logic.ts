@@ -130,6 +130,7 @@ import { getLiveCachedAccuracy } from "./engine/events/live-cache";
 import { resetModifierState } from "../states/modifiers";
 import { nthElementFromArray } from "../utils/arrays";
 import { appendRenderedWord } from "../states/words-render";
+import { captureCompletedTestForNimi } from "../nimi/test-capture";
 
 let slowTimerNotificationIds: number[] = [];
 
@@ -855,6 +856,23 @@ function onResult({
 
   TodayTracker.addSeconds(
     completedEvent.testDuration - completedEvent.afkDuration,
+  );
+
+  const validForLocalHistory = !malformed && check === "ok";
+  captureCompletedTestForNimi(
+    {
+      wpm: completedEvent.wpm,
+      rawWpm: completedEvent.rawWpm,
+      acc: completedEvent.acc,
+      consistency: completedEvent.consistency,
+      language: completedEvent.language,
+      mode: completedEvent.mode,
+      mode2: completedEvent.mode2,
+      testDuration: completedEvent.testDuration,
+      timestamp: completedEvent.timestamp,
+    },
+    eventLog,
+    validForLocalHistory,
   );
 
   const uid = getUserId();

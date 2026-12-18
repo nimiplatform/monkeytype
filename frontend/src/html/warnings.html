@@ -77,23 +77,6 @@
       background: #646669;
     }
   </style>
-  <script>
-    function reinstallServiceWorker() {
-      navigator.serviceWorker.getRegistrations().then(function (registrations) {
-        for (let registration of registrations) {
-          registration.unregister();
-        }
-        caches.keys().then((cacheNames) => {
-          for (let cacheName of cacheNames) {
-            caches.delete(cacheName);
-          }
-        });
-      });
-      setTimeout(function () {
-        window.location.reload();
-      }, 500);
-    }
-  </script>
   <div
     style="
       display: grid;
@@ -110,15 +93,7 @@
       <br />
       <span class="keys" id="nocss-keys"></span>
       <br />
-      You could also try to reinstall the service worker:
-      <br />
-      <span
-        class="noCssReinstallServiceWorker"
-        onclick="reinstallServiceWorker()"
-        style="margin-bottom: 1rem"
-      >
-        Reinstall
-      </span>
+      If styles fail to load, try reloading the app window.
       <br />
       Various dark mode extensions are also known to cause this issue.
     </span>

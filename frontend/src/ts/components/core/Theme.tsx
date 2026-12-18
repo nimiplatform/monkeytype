@@ -8,6 +8,7 @@ import { useRefWithUtils } from "../../hooks/useRefWithUtils";
 import { hideLoaderBar, showLoaderBar } from "../../states/loader-bar";
 import { showNoticeNotification } from "../../states/notifications";
 import { getConfiguredTheme, getTheme } from "../../theme/state";
+import { resolveAssetUrl } from "../../nimi/asset-url";
 import { isColorDark } from "../../utils/colors";
 import { FavIcon } from "./FavIcon";
 
@@ -88,7 +89,10 @@ export function Theme(): JSXElement {
     } else {
       hideLoaderBar();
     }
-    linkEl()?.setAttribute("href", hasCss ? `/themes/${name}.css` : "");
+    linkEl()?.setAttribute(
+      "href",
+      hasCss ? resolveAssetUrl(`/themes/${name}.css`) : "",
+    );
   });
 
   // tailwind's dark: variant

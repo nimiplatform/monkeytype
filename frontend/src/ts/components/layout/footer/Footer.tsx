@@ -3,6 +3,7 @@ import { JSXElement } from "solid-js";
 import { getIsScreenshotting } from "../../../states/core";
 import { showModal } from "../../../states/modals";
 import { isFocusMode } from "../../../states/test";
+import { resolveAssetUrl } from "../../../nimi/asset-url";
 import { cn } from "../../../utils/cn";
 import { Button } from "../../common/Button";
 import { isLoadingShown } from "../../core/PageSwitcher";
@@ -81,10 +82,10 @@ export function Footer(): JSXElement {
               icon: "fa-file-contract",
               fixedWidth: true,
             }}
-            href="/terms-of-service.html"
+            href={resolveAssetUrl("/terms-of-service.html")}
           />
           <Button
-            href="/security-policy.html"
+            href={resolveAssetUrl("/security-policy.html")}
             variant="text"
             text="security"
             fa={{
@@ -93,7 +94,7 @@ export function Footer(): JSXElement {
             }}
           />
           <Button
-            href="/privacy-policy.html"
+            href={resolveAssetUrl("/privacy-policy.html")}
             variant="text"
             text="privacy"
             fa={{

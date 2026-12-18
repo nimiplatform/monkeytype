@@ -1,6 +1,22 @@
 // Import sorting is disabled for this file (.oxfmtrc.json): many imports run
 // side effects on load, so their order matters.
 
+// Apply cached first-paint theme CSS and Escape preventDefault in module JS
+// (keeping index.html free of inline scripts for managed-web CSP compliance).
+try {
+  const cachedTheme = localStorage.getItem("firstPaintThemeCss");
+  if (cachedTheme) {
+    const style = document.createElement("style");
+    style.textContent = cachedTheme;
+    document.head.appendChild(style);
+  }
+} catch {
+  // Ignore unavailable storage during bootstrap.
+}
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") e.preventDefault();
+});
+
 // register signal tracking hook before any signals are created
 import "./dev/signal-tracker";
 

@@ -7,6 +7,7 @@ import { roundTo2 } from "@monkeytype/util/numbers";
 import { animate, AnimationParams } from "animejs";
 import { ElementWithUtils } from "./dom";
 import { isDevEnvironment } from "./env";
+import { isNimiCoachOpen, isNimiShellFocused } from "../nimi/keyboard-guard";
 
 export function whorf(speed: number, wordlen: number): number {
   return Math.min(
@@ -299,6 +300,9 @@ export function isPopupVisible(popupId: string): boolean {
 }
 
 export function isAnyPopupVisible(): boolean {
+  if (isNimiCoachOpen() || isNimiShellFocused()) {
+    return true;
+  }
   const popups = document.querySelectorAll("#solidmodals dialog");
   let popupVisible = false;
   for (const popup of popups) {

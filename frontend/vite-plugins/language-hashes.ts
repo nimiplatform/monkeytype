@@ -2,16 +2,17 @@ import { Plugin } from "vite";
 import { readdirSync, readFileSync } from "fs";
 import { TextEncoder } from "util";
 import { createHash } from "crypto";
+import { trimLanguageObjectForNimi } from "./nimi-language-budget";
 
 const virtualModuleId = "virtual:language-hashes";
 const resolvedVirtualModuleId = `\0${virtualModuleId}`;
 
 function calcHash(file: string): string {
-  const currentLanguage = JSON.stringify(
-    JSON.parse(readFileSync(`./static/languages/${file}`).toString()),
-    null,
-    0,
-  );
+  const parsed = JSON.parse(
+    readFileSync(`./static/languages/${file}`).toString(),
+  ) as Record<string, unknown>;
+  const normalized = trimLanguageObjectForNimi(parsed);
+  const currentLanguage = JSON.stringify(normalized, null, 0);
   const encoder = new TextEncoder();
   const data = encoder.encode(currentLanguage);
   return createHash("sha256").update(data).digest("hex");

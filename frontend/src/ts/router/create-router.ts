@@ -4,9 +4,11 @@
 
 import {
   createBrowserHistory,
+  createHashHistory,
   createRouter,
   RouterHistory,
 } from "@tanstack/solid-router";
+import { isNimiRuntimeBuild } from "../nimi/asset-url";
 
 import { isLoadingBarShown } from "../states/loading-page";
 import { showNoticeNotification } from "../states/notifications";
@@ -52,7 +54,9 @@ export function createAppRouter(
   context: RouterContext,
   options: { history?: RouterHistory } = {},
 ) {
-  const history = options.history ?? createBrowserHistory();
+  const history =
+    options.history ??
+    (isNimiRuntimeBuild() ? createHashHistory() : createBrowserHistory());
   // TODO: remove once links started before the discord oauth redirect moved
   // from /verify to / are gone (with its firebase.json rewrite)
   if (history.location.pathname === "/verify") {
