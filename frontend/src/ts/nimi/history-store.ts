@@ -263,6 +263,9 @@ function writeGuestHistoryToStorage(history: NimiMonkeytypeHistoryV1): void {
 const [activeAccountViewKey, setActiveAccountViewKey] = createSignal<
   string | null
 >(null);
+const [hydratedAccountViewKey, setHydratedAccountViewKey] = createSignal<
+  string | null
+>(null);
 const [guestHistory, setGuestHistorySignal] =
   createSignal<NimiMonkeytypeHistoryV1>(readGuestHistoryFromStorage());
 const [accountHistory, setAccountHistorySignal] =
@@ -279,6 +282,26 @@ const [syncMeta, setSyncMeta] = createSignal<NimiSyncMeta>({
 
 export function getActiveAccountViewKey(): string | null {
   return activeAccountViewKey();
+}
+
+export function getHydratedAccountViewKey(): string | null {
+  return hydratedAccountViewKey();
+}
+
+export function isAccountHistoryHydrated(
+  viewKey: string | null | undefined,
+): boolean {
+  if (viewKey === null || viewKey === undefined || viewKey === "") {
+    return false;
+  }
+  return (
+    activeAccountViewKey() === viewKey && hydratedAccountViewKey() === viewKey
+  );
+}
+
+export function markAccountHistoryHydrated(viewKey: string): void {
+  if (!viewKey || activeAccountViewKey() !== viewKey) return;
+  setHydratedAccountViewKey(viewKey);
 }
 
 export function getGuestHistory(): NimiMonkeytypeHistoryV1 {
@@ -306,7 +329,11 @@ export function setNimiSyncMeta(next: NimiSyncMeta): void {
  * mutating or silently merging guest localStorage data.
  */
 export function activateAccountHistoryBucket(viewKey: string): void {
+  if (activeAccountViewKey() === viewKey) {
+    return;
+  }
   setActiveAccountViewKey(viewKey);
+  setHydratedAccountViewKey(null);
   setAccountHistorySignal(createEmptyHistory());
   setSyncMeta({
     status: "idle",
@@ -322,12 +349,24 @@ export function activateAccountHistoryBucket(viewKey: string): void {
 export function hydrateAccountHistoryFromRemote(
   history: NimiMonkeytypeHistoryV1,
   meta: {
+    readonly expectedViewKey?: string;
     readonly lastSyncedAt: string | null;
     readonly sizeBytes: number;
     readonly storageKind: "json" | "asset";
     readonly status?: "synced" | "unsynced";
   },
-): void {
+): boolean {
+  const activeKey = activeAccountViewKey();
+  if (activeKey === null) {
+    return false;
+  }
+  if (
+    meta.expectedViewKey !== undefined &&
+    meta.expectedViewKey !== activeKey
+  ) {
+    return false;
+  }
+  setHydratedAccountViewKey(activeKey);
   setAccountHistorySignal(history);
   setSyncMeta({
     status: meta.status ?? "synced",
@@ -338,6 +377,7 @@ export function hydrateAccountHistoryFromRemote(
     sizeBytes: meta.sizeBytes,
     storageKind: meta.storageKind,
   });
+  return true;
 }
 
 /**
@@ -346,6 +386,7 @@ export function hydrateAccountHistoryFromRemote(
  */
 export function purgeAuthenticatedHistoryCache(): void {
   setActiveAccountViewKey(null);
+  setHydratedAccountViewKey(null);
   setAccountHistorySignal(createEmptyHistory());
   const guest = readGuestHistoryFromStorage();
   setGuestHistorySignal(guest);
@@ -487,6 +528,7 @@ export function deleteSavedDrillFromHistory(drillId: string): void {
 /** Reset helper for unit tests. */
 export function resetHistoryStoreForTest(): void {
   setActiveAccountViewKey(null);
+  setHydratedAccountViewKey(null);
   setAccountHistorySignal(createEmptyHistory());
   setGuestHistorySignal(readGuestHistoryFromStorage());
   setSyncMeta({

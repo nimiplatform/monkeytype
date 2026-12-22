@@ -11,10 +11,15 @@ import {
 import {
   activateAccountHistoryBucket,
   createEmptyHistory,
+  deleteSavedDrillFromHistory,
   getAccountHistory,
   getActiveHistory,
   getGuestHistory,
+  getNimiSyncMeta,
   GUEST_HISTORY_STORAGE_KEY,
+  hydrateAccountHistoryFromRemote,
+  isAccountHistoryHydrated,
+  markAccountHistoryHydrated,
   mergeHistoryDocuments,
   purgeAuthenticatedHistoryCache,
   recordLocalCompletedTest,
@@ -296,5 +301,253 @@ describe("Nimi PC typing history sync and strict guest/account isolation", () =>
     expect(getAccountHistory().savedDrills).toHaveLength(0);
     expect(getGuestHistory().recentTests).toHaveLength(1);
     expect(lastGeneratedDrill()?.title).toBe("Active Typing Drill");
+  });
+
+  it("reads and merges existing remote history before writing when explicit save runs while unhydrated", async () => {
+    const mock = createInMemoryStorageScope();
+    setRequireRuntimeOverride(async () => ({ ok: true, scope: mock.scope }));
+
+    // Seed remote Nimi PC history that has not yet been hydrated locally
+    mock.jsonDocs.set(NIMI_HISTORY_JSON_PATH, {
+      format: "monkeytype.nimi-history/v1",
+      schemaVersion: 1,
+      updatedAt: "2026-12-20T00:00:00.000Z",
+      personalBests: {
+        "time|60|english": {
+          wpm: 125,
+          rawWpm: 130,
+          acc: 99,
+          consistency: 91,
+          timestamp: 1_700_000_001_000,
+          mode: "time",
+          mode2: "60",
+          language: "english",
+        },
+      },
+      recentTests: [
+        {
+          id: "remote-existing-1",
+          timestamp: 1_700_000_001_000,
+          wpm: 125,
+          rawWpm: 130,
+          acc: 99,
+          consistency: 91,
+          mode: "time",
+          mode2: "60",
+          language: "english",
+          testDuration: 60,
+          isPb: true,
+        },
+      ],
+      savedDrills: [
+        {
+          id: "remote-drill-keep",
+          title: "Remote Drill To Keep",
+          source: "weakness",
+          topicLabel: "weakness",
+          coachingTips: ["Focus on accuracy."],
+          passage: "steady fingers never rush difficult words",
+          words: ["steady", "fingers", "never", "rush", "difficult", "words"],
+          createdAt: "2026-12-19T00:00:00.000Z",
+        },
+      ],
+    });
+
+    activateAccountHistoryBucket("acct-sync-1");
+    expect(isAccountHistoryHydrated("acct-sync-1")).toBe(false);
+
+    // User completes one local test and saves one local drill before hydration succeeded
+    recordLocalCompletedTest({
+      wpm: 114,
+      rawWpm: 118,
+      acc: 98,
+      consistency: 87,
+      mode: "time",
+      mode2: "30",
+      language: "english",
+      testDuration: 30,
+      timestamp: 1_700_000_010_000,
+    });
+    saveAiDrillToHistory({
+      title: "Local Drill Before Hydrate",
+      source: "topic",
+      topicLabel: "typescript",
+      coachingTips: ["Watch brackets."],
+      passage: "const result equals await fetch data",
+      words: ["const", "result", "equals", "await", "fetch", "data"],
+    });
+
+    const saveRes = await saveHistoryToNimiPc(getActiveHistory());
+    expect(saveRes.status).toBe("saved");
+    expect(mock.readJson).toHaveBeenCalledTimes(1);
+    expect(mock.writeJson).toHaveBeenCalledTimes(1);
+    expect(isAccountHistoryHydrated("acct-sync-1")).toBe(true);
+
+    // Both remote AND local records are preserved in storage and in account store
+    const stored = mock.jsonDocs.get(NIMI_HISTORY_JSON_PATH) as {
+      recentTests: { id: string }[];
+      savedDrills: { title: string }[];
+      personalBests: Record<string, { wpm: number }>;
+    };
+    expect(stored.recentTests).toHaveLength(2);
+    expect(stored.savedDrills.map((d) => d.title)).toEqual([
+      "Local Drill Before Hydrate",
+      "Remote Drill To Keep",
+    ]);
+    expect(stored.personalBests["time|60|english"]?.wpm).toBe(125);
+    expect(stored.personalBests["time|30|english"]?.wpm).toBe(114);
+    expect(getAccountHistory().recentTests).toHaveLength(2);
+    expect(getAccountHistory().savedDrills).toHaveLength(2);
+  });
+
+  it("refuses to overwrite remote history when unhydrated explicit save fails to read remote storage", async () => {
+    const mock = createInMemoryStorageScope();
+    setRequireRuntimeOverride(async () => ({ ok: true, scope: mock.scope }));
+
+    const remoteOriginal = {
+      format: "monkeytype.nimi-history/v1",
+      schemaVersion: 1,
+      updatedAt: "2026-12-20T00:00:00.000Z",
+      personalBests: {},
+      recentTests: [
+        {
+          id: "must-not-be-clobbered",
+          timestamp: 1_700_000_001_000,
+          wpm: 150,
+          rawWpm: 155,
+          acc: 99.5,
+          consistency: 95,
+          mode: "time",
+          mode2: "30",
+          language: "english",
+          testDuration: 30,
+          isPb: true,
+        },
+      ],
+      savedDrills: [],
+    };
+    mock.jsonDocs.set(NIMI_HISTORY_JSON_PATH, remoteOriginal);
+    mock.readJson.mockRejectedValueOnce(new Error("storage I/O failure"));
+
+    activateAccountHistoryBucket("acct-sync-1");
+    recordLocalCompletedTest({
+      wpm: 90,
+      rawWpm: 94,
+      acc: 96,
+      consistency: 82,
+      mode: "time",
+      mode2: "30",
+      language: "english",
+      testDuration: 30,
+    });
+
+    const saveRes = await saveHistoryToNimiPc(getActiveHistory());
+    expect(saveRes.status).toBe("failed");
+    expect(mock.writeJson).not.toHaveBeenCalled();
+    expect(mock.assetsWrite).not.toHaveBeenCalled();
+    expect(isAccountHistoryHydrated("acct-sync-1")).toBe(false);
+    expect(mock.jsonDocs.get(NIMI_HISTORY_JSON_PATH)).toEqual(remoteOriginal);
+  });
+
+  it("treats a dangling asset pointer as a failed load rather than empty history", async () => {
+    const mock = createInMemoryStorageScope();
+    setRequireRuntimeOverride(async () => ({ ok: true, scope: mock.scope }));
+
+    mock.jsonDocs.set(NIMI_HISTORY_JSON_PATH, {
+      format: "monkeytype.nimi-history-pointer/v1",
+      updatedAt: "2026-12-20T00:00:00.000Z",
+      assetPath: NIMI_HISTORY_ASSET_PATH,
+      sizeBytes: 512000,
+    });
+
+    const loadRes = await loadHistoryFromNimiPc({ silent: true });
+    expect(loadRes.status).toBe("failed");
+
+    activateAccountHistoryBucket("acct-sync-1");
+    const saveRes = await saveHistoryToNimiPc(getActiveHistory());
+    expect(saveRes.status).toBe("failed");
+    expect(mock.writeJson).not.toHaveBeenCalled();
+  });
+
+  it("writes directly without resurrecting deleted drills once the account is already hydrated", async () => {
+    const mock = createInMemoryStorageScope();
+    setRequireRuntimeOverride(async () => ({ ok: true, scope: mock.scope }));
+
+    activateAccountHistoryBucket("acct-sync-1");
+    markAccountHistoryHydrated("acct-sync-1");
+
+    const drill = saveAiDrillToHistory({
+      title: "Temporary Drill",
+      source: "topic",
+      topicLabel: "temp",
+      coachingTips: [],
+      passage: "one two three four five six",
+      words: ["one", "two", "three", "four", "five", "six"],
+    });
+    const firstSave = await saveHistoryToNimiPc(getActiveHistory());
+    expect(firstSave.status).toBe("saved");
+    expect(mock.readJson).not.toHaveBeenCalled();
+
+    deleteSavedDrillFromHistory(drill.id);
+    const secondSave = await saveHistoryToNimiPc(getActiveHistory());
+    expect(secondSave.status).toBe("saved");
+    expect(mock.readJson).not.toHaveBeenCalled();
+    const stored = mock.jsonDocs.get(NIMI_HISTORY_JSON_PATH) as {
+      savedDrills: unknown[];
+    };
+    expect(stored.savedDrills).toHaveLength(0);
+  });
+
+  it("fails closed when loadHistoryFromNimiPc scope aborts mid-flight and refuses hydrateAccountHistoryFromRemote when signed out or viewKey mismatches", async () => {
+    const ac = new AbortController();
+    let resolveRead!: (value: unknown) => void;
+    const readPromise = new Promise((resolve) => {
+      resolveRead = resolve;
+    });
+    setRequireRuntimeOverride(async () => ({
+      ok: true,
+      scope: {
+        viewKey: "connection-abort-1",
+        signal: ac.signal,
+        client: {
+          storage: {
+            readJson: vi.fn(async () => readPromise),
+          },
+        },
+      } as unknown as NimiAppScope,
+    }));
+
+    const loadPromise = loadHistoryFromNimiPc({ silent: true });
+    await Promise.resolve();
+    ac.abort();
+    resolveRead({
+      relativePath: NIMI_HISTORY_JSON_PATH,
+      sizeBytes: 128,
+      value: createEmptyHistory(),
+    });
+    const loadResult = await loadPromise;
+    expect(loadResult.status).toBe("failed");
+
+    // When signed out (activeAccountViewKey === null), hydrateAccountHistoryFromRemote is a complete no-op
+    expect(
+      hydrateAccountHistoryFromRemote(createEmptyHistory(), {
+        lastSyncedAt: "2026-12-20T00:00:00.000Z",
+        sizeBytes: 128,
+        storageKind: "json",
+      }),
+    ).toBe(false);
+    expect(getNimiSyncMeta().status).toBe("guest-local");
+
+    // When expectedViewKey mismatches activeAccountViewKey, hydrateAccountHistoryFromRemote is also a no-op
+    activateAccountHistoryBucket("web-1-1");
+    expect(
+      hydrateAccountHistoryFromRemote(createEmptyHistory(), {
+        expectedViewKey: "web-2-1",
+        lastSyncedAt: "2026-12-20T00:00:00.000Z",
+        sizeBytes: 128,
+        storageKind: "json",
+      }),
+    ).toBe(false);
+    expect(isAccountHistoryHydrated("web-1-1")).toBe(false);
   });
 });

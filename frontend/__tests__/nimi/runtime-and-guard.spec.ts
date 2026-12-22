@@ -403,4 +403,211 @@ describe("Nimi passive startup, keyboard guard, and scope lifecycle", () => {
     expect(isNimiRuntimeBuild()).toBe(true);
     qsSpy.mockRestore();
   });
+
+  it("defers onAccountConnected until runtime is usable when attach sees webView.viewKey before connect, then notifies on scope-change or state-change", async () => {
+    const target = new EventTarget();
+    let scope: { viewKey: string } | null = null;
+    let runtimeStatus: "connecting" | "connected" | "disconnected" = "connecting";
+
+    const shell = {
+      ready: true,
+      get scope() {
+        return scope;
+      },
+      get snapshot() {
+        return {
+          identity: {
+            status: "signed-in",
+            viewKey: "acct-pending",
+            user: { displayName: "Typist" },
+          },
+          runtime: { status: runtimeStatus },
+          webView: { viewKey: "acct-pending", scope },
+        };
+      },
+      getSlotState: vi.fn(() => null),
+      addEventListener: target.addEventListener.bind(target),
+      removeEventListener: target.removeEventListener.bind(target),
+    } as unknown as NimiShellElement;
+
+    const activated: string[] = [];
+    const connected: string[] = [];
+    const cleared: string[] = [];
+
+    const stop = startPassiveNimiShellObserver({
+      onStateChange: () => undefined,
+      onScopeCleared: (reason) => cleared.push(reason),
+      onAccountViewActivated: (vk) => activated.push(vk),
+      onAccountConnected: (vk) => connected.push(vk),
+      resolveShell: async () => shell,
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Retained webView activates the isolated account bucket, but runtime is
+    // not connected yet so onAccountConnected must wait.
+    expect(activated).toEqual(["acct-pending"]);
+    expect(connected).toEqual([]);
+    expect(cleared).toEqual([]);
+
+    // Runtime transitions to connected via nimi:state-change on the SAME viewKey
+    scope = { viewKey: "acct-pending" };
+    runtimeStatus = "connected";
+    target.dispatchEvent(new CustomEvent("nimi:state-change"));
+
+    expect(connected).toEqual(["acct-pending"]);
+    expect(cleared).toEqual([]);
+
+    // Subsequent transient disconnect + reconnect via nimi:state-change fires again
+    scope = null;
+    runtimeStatus = "disconnected";
+    target.dispatchEvent(new CustomEvent("nimi:disconnected"));
+    scope = { viewKey: "acct-pending" };
+    runtimeStatus = "connected";
+    target.dispatchEvent(new CustomEvent("nimi:state-change"));
+
+    expect(connected).toEqual(["acct-pending", "acct-pending"]);
+    expect(cleared).toEqual([]);
+
+    stop();
+  });
+
+  it("uses canonical Hosted Web webView.viewKey across rotating scope.viewKey connections and synchronous scope-change + state-change events, and rejects aborted scopes", async () => {
+    const target = new EventTarget();
+    let ac = new AbortController();
+    let scope: { viewKey: string; signal: AbortSignal } | null = null;
+    let runtimeStatus: "connecting" | "connected" | "recovering" | "disconnected" =
+      "connecting";
+
+    const shell = {
+      ready: true,
+      get scope() {
+        return scope;
+      },
+      get snapshot() {
+        return {
+          identity: {
+            status: "signed-in",
+            viewKey: "identity-1",
+            user: { displayName: "Typist" },
+          },
+          runtime:
+            runtimeStatus === "connected" && scope
+              ? { status: "connected", scope }
+              : { status: runtimeStatus },
+          webView: { viewKey: "web-1-1", scope },
+          pendingRevocation: false,
+        };
+      },
+      getSlotState: vi.fn(() => null),
+      addEventListener: target.addEventListener.bind(target),
+      removeEventListener: target.removeEventListener.bind(target),
+    } as unknown as NimiShellElement;
+
+    const activated: string[] = [];
+    const connected: string[] = [];
+    const cleared: string[] = [];
+
+    const stop = startPassiveNimiShellObserver({
+      onStateChange: () => undefined,
+      onScopeCleared: (reason) => cleared.push(reason),
+      onAccountViewActivated: (vk) => activated.push(vk),
+      onAccountConnected: (vk) => connected.push(vk),
+      resolveShell: async () => shell,
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(activated).toEqual(["web-1-1"]);
+    expect(connected).toEqual([]);
+    expect(cleared).toEqual([]);
+
+    // Connect with scope.viewKey = "connection-1" while webView.viewKey = "web-1-1"
+    // Real nimi-shell dispatches nimi:scope-change AND nimi:state-change synchronously
+    scope = { viewKey: "connection-1", signal: ac.signal };
+    runtimeStatus = "connected";
+    target.dispatchEvent(
+      new CustomEvent("nimi:scope-change", {
+        detail: {
+          scope,
+          viewKey: "web-1-1",
+          retained: false,
+          reason: "connected",
+        },
+      }),
+    );
+    target.dispatchEvent(new CustomEvent("nimi:state-change"));
+
+    expect(connected).toEqual(["web-1-1"]);
+    expect(cleared).toEqual([]);
+    expect(readPassiveShellState(shell).viewKey).toBe("web-1-1");
+    expect(readPassiveShellState(shell).connected).toBe(true);
+
+    // Transient disconnect aborts connection-1 while retaining web-1-1
+    ac.abort();
+    scope = null;
+    runtimeStatus = "recovering";
+    target.dispatchEvent(
+      new CustomEvent("nimi:disconnected", {
+        detail: { manual: false, retained: true },
+      }),
+    );
+    target.dispatchEvent(
+      new CustomEvent("nimi:scope-change", {
+        detail: {
+          scope: null,
+          viewKey: "web-1-1",
+          retained: true,
+          reason: "transient-disconnect",
+        },
+      }),
+    );
+    target.dispatchEvent(new CustomEvent("nimi:state-change"));
+
+    expect(cleared).toEqual([]);
+
+    // Reconnect with rotating scope.viewKey = "connection-2", SAME webView.viewKey = "web-1-1"
+    const ac2 = new AbortController();
+    scope = { viewKey: "connection-2", signal: ac2.signal };
+    runtimeStatus = "connected";
+    target.dispatchEvent(
+      new CustomEvent("nimi:scope-change", {
+        detail: {
+          scope,
+          viewKey: "web-1-1",
+          retained: false,
+          reason: "connected",
+        },
+      }),
+    );
+    target.dispatchEvent(new CustomEvent("nimi:state-change"));
+
+    expect(connected).toEqual(["web-1-1", "web-1-1"]);
+    expect(cleared).toEqual([]);
+
+    // Already-aborted scope must NOT be treated as connected or trigger spurious teardown
+    const abortedController = new AbortController();
+    abortedController.abort();
+    scope = { viewKey: "connection-3", signal: abortedController.signal };
+    runtimeStatus = "connected";
+    expect(readPassiveShellState(shell).connected).toBe(false);
+    target.dispatchEvent(
+      new CustomEvent("nimi:scope-change", {
+        detail: {
+          scope,
+          viewKey: "web-1-1",
+          retained: false,
+          reason: "connected",
+        },
+      }),
+    );
+    target.dispatchEvent(new CustomEvent("nimi:state-change"));
+
+    expect(connected).toEqual(["web-1-1", "web-1-1"]);
+    expect(cleared).toEqual([]);
+
+    stop();
+  });
 });

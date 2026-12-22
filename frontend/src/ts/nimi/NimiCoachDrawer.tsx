@@ -21,9 +21,11 @@ import {
 } from "./coach-state";
 import {
   deleteSavedDrillFromHistory,
+  getActiveAccountViewKey,
   getActiveHistory,
   getNimiSyncMeta,
   hydrateAccountHistoryFromRemote,
+  markAccountHistoryHydrated,
   saveAiDrillToHistory,
   setNimiSyncMeta,
 } from "./history-store";
@@ -270,9 +272,18 @@ export function NimiCoachDrawer(): JSXElement {
   const handleSaveToNimiPc = async (): Promise<void> => {
     setSyncBusy(true);
     setSyncNotice(null);
+    const initialViewKey = getActiveAccountViewKey();
     const active = getActiveHistory();
     const result = await saveHistoryToNimiPc(active);
     setSyncBusy(false);
+
+    const currentViewKey = getActiveAccountViewKey();
+    if (
+      currentViewKey === null ||
+      (initialViewKey !== null && currentViewKey !== initialViewKey)
+    ) {
+      return;
+    }
 
     if (result.status === "connection-required") {
       return;
@@ -287,31 +298,45 @@ export function NimiCoachDrawer(): JSXElement {
       return;
     }
 
+    const savedHistory = result.history;
     setNimiSyncMeta({
       status: "synced",
       lastSyncedAt: result.updatedAt,
-      testCount: active.recentTests.length,
-      pbCount: Object.keys(active.personalBests).length,
-      drillCount: active.savedDrills.length,
+      testCount: savedHistory.recentTests.length,
+      pbCount: Object.keys(savedHistory.personalBests).length,
+      drillCount: savedHistory.savedDrills.length,
       sizeBytes: result.sizeBytes,
       storageKind: result.storageKind,
     });
     setSyncNotice({
       kind: "success",
-      text: `Saved ${Object.keys(active.personalBests).length} PBs, ${active.recentTests.length} tests, and ${active.savedDrills.length} drills to Nimi PC.`,
+      text: `Saved ${Object.keys(savedHistory.personalBests).length} PBs, ${savedHistory.recentTests.length} tests, and ${savedHistory.savedDrills.length} drills to Nimi PC.`,
     });
   };
 
   const handleRestoreFromNimiPc = async (): Promise<void> => {
     setSyncBusy(true);
     setSyncNotice(null);
-    const result = await loadHistoryFromNimiPc({ silent: false });
+    const initialViewKey = getActiveAccountViewKey();
+    const result = await loadHistoryFromNimiPc({
+      silent: false,
+      ...(initialViewKey !== null ? { expectedViewKey: initialViewKey } : {}),
+    });
     setSyncBusy(false);
+
+    const currentViewKey = getActiveAccountViewKey();
+    if (
+      currentViewKey === null ||
+      (initialViewKey !== null && currentViewKey !== initialViewKey)
+    ) {
+      return;
+    }
 
     if (result.status === "connection-required") {
       return;
     }
     if (result.status === "empty") {
+      markAccountHistoryHydrated(currentViewKey);
       setSyncNotice({
         kind: "info",
         text: "No saved Monkeytype history found on your Nimi PC yet.",
@@ -323,11 +348,15 @@ export function NimiCoachDrawer(): JSXElement {
       return;
     }
 
-    hydrateAccountHistoryFromRemote(result.history, {
+    const applied = hydrateAccountHistoryFromRemote(result.history, {
+      expectedViewKey: currentViewKey,
       lastSyncedAt: result.history.updatedAt,
       sizeBytes: result.sizeBytes,
       storageKind: result.storageKind,
     });
+    if (!applied) {
+      return;
+    }
     setSyncNotice({
       kind: "success",
       text: `Restored ${Object.keys(result.history.personalBests).length} PBs, ${result.history.recentTests.length} tests, and ${result.history.savedDrills.length} drills from Nimi PC.`,

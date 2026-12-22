@@ -97,6 +97,86 @@ export function isExplicitScopeTeardown(
   return detail.retained === false;
 }
 
+/**
+ * Resolves the canonical account viewKey from `<nimi-shell>`, matching
+ * `nimi-shell` 0.27 precedence: `snapshot.webView.viewKey` (stable Hosted Web
+ * viewKey such as `"web-1-1"`) takes precedence over per-connection
+ * `scope.viewKey` (such as `"connection-1"`).
+ */
+export function resolveCanonicalShellViewKey(
+  shell: NimiShellElement | null | undefined,
+  options?: {
+    readonly detailViewKey?: string | null;
+    readonly explicitScope?: NimiAppScope | null;
+    readonly hasExplicitScope?: boolean;
+    readonly includeSignedInIdentity?: boolean;
+  },
+): string | null {
+  if (
+    typeof options?.detailViewKey === "string" &&
+    options.detailViewKey.length > 0
+  ) {
+    return options.detailViewKey;
+  }
+  const webViewKey = shell?.snapshot?.webView?.viewKey;
+  if (typeof webViewKey === "string" && webViewKey.length > 0) {
+    return webViewKey;
+  }
+  const effectiveScope = options?.hasExplicitScope
+    ? (options.explicitScope ?? null)
+    : (options?.explicitScope ?? shell?.scope ?? null);
+  if (
+    typeof effectiveScope?.viewKey === "string" &&
+    effectiveScope.viewKey.length > 0
+  ) {
+    return effectiveScope.viewKey;
+  }
+  if (
+    options?.includeSignedInIdentity &&
+    shell?.snapshot?.identity?.status === "signed-in" &&
+    typeof shell.snapshot.identity.viewKey === "string" &&
+    shell.snapshot.identity.viewKey.length > 0
+  ) {
+    return shell.snapshot.identity.viewKey;
+  }
+  return null;
+}
+
+/**
+ * Resolves the canonical account viewKey corresponding to a granted
+ * `NimiAppScope`. On Hosted Web, `scope.viewKey` rotates per connection
+ * (`"connection-1"`, `"connection-2"`), whereas the active `<nimi-shell>`
+ * exposes the stable `snapshot.webView.viewKey` (`"web-1-1"`).
+ */
+export function resolveCanonicalScopeViewKey(
+  scope: NimiAppScope | null | undefined,
+): string | null {
+  if (!scope) return null;
+  const shell = getNimiShell();
+  const webView = shell?.snapshot?.webView;
+  if (
+    shell &&
+    webView &&
+    typeof webView.viewKey === "string" &&
+    webView.viewKey.length > 0 &&
+    !shell.snapshot?.pendingRevocation
+  ) {
+    const scopeMatchesShell =
+      shell.scope === scope ||
+      webView.scope === scope ||
+      (typeof scope.viewKey === "string" &&
+        scope.viewKey.length > 0 &&
+        (shell.scope?.viewKey === scope.viewKey ||
+          webView.scope?.viewKey === scope.viewKey));
+    if (scopeMatchesShell) {
+      return webView.viewKey;
+    }
+  }
+  return typeof scope.viewKey === "string" && scope.viewKey.length > 0
+    ? scope.viewKey
+    : null;
+}
+
 export function readPassiveShellState(
   shell: NimiShellElement | null,
 ): NimiSessionViewState {
@@ -113,14 +193,14 @@ export function readPassiveShellState(
   const scope = shell.scope;
   const snapshot = shell.snapshot;
   const connected = Boolean(
-    scope && snapshot?.runtime?.status === "connected",
+    scope &&
+      !scope.signal?.aborted &&
+      snapshot?.runtime?.status === "connected" &&
+      !snapshot.pendingRevocation,
   );
-  const viewKey =
-    snapshot?.webView?.viewKey ??
-    scope?.viewKey ??
-    (snapshot?.identity?.status === "signed-in"
-      ? snapshot.identity.viewKey
-      : null);
+  const viewKey = resolveCanonicalShellViewKey(shell, {
+    includeSignedInIdentity: true,
+  });
   const displayName =
     snapshot?.identity?.status === "signed-in"
       ? (snapshot.identity.user?.displayName ??
@@ -148,9 +228,18 @@ export type PassiveShellObserverOptions = {
     shell: NimiShellElement | null,
   ) => void;
   readonly onScopeCleared: (reason: NimiScopeClearedReason) => void;
+  readonly onAccountViewActivated?: (viewKey: string) => void;
   readonly onAccountConnected?: (viewKey: string) => void;
   readonly resolveShell?: () => Promise<NimiShellElement | null>;
 };
+
+function hasUsableConnectedScope(shell: NimiShellElement): boolean {
+  if (shell.snapshot?.pendingRevocation) return false;
+  if (!shell.scope) return false;
+  if (shell.scope.signal?.aborted) return false;
+  const runtimeStatus = shell.snapshot?.runtime?.status;
+  return runtimeStatus === undefined || runtimeStatus === "connected";
+}
 
 /**
  * Observes `<nimi-shell>` completely passively on startup.
@@ -162,6 +251,7 @@ export function startPassiveNimiShellObserver(
   let disposed = false;
   let attachedShell: NimiShellElement | null = null;
   let previousViewKey: string | null = null;
+  let wasConnected = false;
 
   const emitState = (): void => {
     if (disposed) return;
@@ -177,14 +267,14 @@ export function startPassiveNimiShellObserver(
     const nextScope = hasExplicitScope
       ? (detail.scope ?? null)
       : (attachedShell?.scope ?? null);
-    const nextViewKey =
-      detail?.viewKey ??
-      attachedShell?.snapshot?.webView?.viewKey ??
-      (nextScope
-        ? (nextScope.viewKey ?? attachedShell?.scope?.viewKey ?? null)
-        : null);
+    const nextViewKey = resolveCanonicalShellViewKey(attachedShell, {
+      detailViewKey: detail?.viewKey,
+      explicitScope: nextScope,
+      hasExplicitScope,
+    });
 
     if (!nextScope) {
+      wasConnected = false;
       abortAllActiveNimiOperations();
       if (isExplicitScopeTeardown(detail)) {
         previousViewKey = null;
@@ -202,6 +292,13 @@ export function startPassiveNimiShellObserver(
       return;
     }
 
+    if (nextScope.signal?.aborted) {
+      wasConnected = false;
+      abortAllActiveNimiOperations();
+      emitState();
+      return;
+    }
+
     if (
       previousViewKey !== null &&
       nextViewKey !== null &&
@@ -211,6 +308,7 @@ export function startPassiveNimiShellObserver(
       options.onScopeCleared("account-switched");
     }
     previousViewKey = nextViewKey;
+    wasConnected = true;
     if (nextViewKey !== null) {
       options.onAccountConnected?.(nextViewKey);
     }
@@ -218,6 +316,7 @@ export function startPassiveNimiShellObserver(
   };
 
   const handleRevoked = (): void => {
+    wasConnected = false;
     abortAllActiveNimiOperations();
     previousViewKey = null;
     options.onScopeCleared("revoked");
@@ -225,28 +324,87 @@ export function startPassiveNimiShellObserver(
   };
 
   const handleDisconnected = (): void => {
+    wasConnected = false;
     abortAllActiveNimiOperations();
     emitState();
   };
 
-  const handleGenericChange = (): void => {
+  const handleStateOrReady = (): void => {
+    if (!attachedShell) {
+      emitState();
+      return;
+    }
+    if (attachedShell.snapshot?.pendingRevocation) {
+      wasConnected = false;
+      emitState();
+      return;
+    }
+
+    const connected = hasUsableConnectedScope(attachedShell);
+    const activeViewKey = resolveCanonicalShellViewKey(attachedShell);
+
+    if (!connected) {
+      if (wasConnected) {
+        wasConnected = false;
+        abortAllActiveNimiOperations();
+      }
+      if (activeViewKey !== null && activeViewKey !== previousViewKey) {
+        if (previousViewKey !== null) {
+          abortAllActiveNimiOperations();
+          options.onScopeCleared("account-switched");
+        }
+        previousViewKey = activeViewKey;
+        options.onAccountViewActivated?.(activeViewKey);
+      }
+      emitState();
+      return;
+    }
+
+    if (
+      previousViewKey !== null &&
+      activeViewKey !== null &&
+      previousViewKey !== activeViewKey
+    ) {
+      abortAllActiveNimiOperations();
+      options.onScopeCleared("account-switched");
+    }
+
+    const shouldNotifyConnected =
+      activeViewKey !== null &&
+      (!wasConnected || previousViewKey !== activeViewKey);
+    previousViewKey = activeViewKey;
+    wasConnected = true;
+    if (shouldNotifyConnected) {
+      options.onAccountConnected?.(activeViewKey);
+    }
+    emitState();
+  };
+
+  const handleSlotChange = (): void => {
     emitState();
   };
 
   const attach = (shell: NimiShellElement): void => {
     if (disposed) return;
     attachedShell = shell;
-    previousViewKey =
-      shell.snapshot?.webView?.viewKey ?? shell.scope?.viewKey ?? null;
-    shell.addEventListener("nimi:ready", handleGenericChange);
-    shell.addEventListener("nimi:state-change", handleGenericChange);
-    shell.addEventListener("nimi:slot-change", handleGenericChange);
+    const initialViewKey = resolveCanonicalShellViewKey(shell);
+    const connected = hasUsableConnectedScope(shell);
+    previousViewKey = initialViewKey;
+    wasConnected = connected;
+
+    shell.addEventListener("nimi:ready", handleStateOrReady);
+    shell.addEventListener("nimi:state-change", handleStateOrReady);
+    shell.addEventListener("nimi:slot-change", handleSlotChange);
     shell.addEventListener("nimi:scope-change", handleScopeChange);
     shell.addEventListener("nimi:revoked", handleRevoked);
     shell.addEventListener("nimi:disconnected", handleDisconnected);
 
-    if (previousViewKey !== null) {
-      options.onAccountConnected?.(previousViewKey);
+    if (initialViewKey !== null) {
+      if (connected) {
+        options.onAccountConnected?.(initialViewKey);
+      } else {
+        options.onAccountViewActivated?.(initialViewKey);
+      }
     }
     emitState();
   };
@@ -280,9 +438,9 @@ export function startPassiveNimiShellObserver(
   return () => {
     disposed = true;
     if (attachedShell) {
-      attachedShell.removeEventListener("nimi:ready", handleGenericChange);
-      attachedShell.removeEventListener("nimi:state-change", handleGenericChange);
-      attachedShell.removeEventListener("nimi:slot-change", handleGenericChange);
+      attachedShell.removeEventListener("nimi:ready", handleStateOrReady);
+      attachedShell.removeEventListener("nimi:state-change", handleStateOrReady);
+      attachedShell.removeEventListener("nimi:slot-change", handleSlotChange);
       attachedShell.removeEventListener("nimi:scope-change", handleScopeChange);
       attachedShell.removeEventListener("nimi:revoked", handleRevoked);
       attachedShell.removeEventListener("nimi:disconnected", handleDisconnected);

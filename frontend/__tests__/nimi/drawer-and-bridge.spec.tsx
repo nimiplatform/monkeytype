@@ -13,11 +13,15 @@ import {
   setLastGeneratedDrill,
 } from "../../src/ts/nimi/coach-state";
 import {
+  deleteSavedDrillFromHistory,
   getAccountHistory,
+  getActiveAccountViewKey,
   getActiveHistory,
   getGuestHistory,
   getNimiSyncMeta,
   GUEST_HISTORY_STORAGE_KEY,
+  hydrateAccountHistoryFromRemote,
+  isAccountHistoryHydrated,
   recordLocalCompletedTest,
   resetHistoryStoreForTest,
   saveAiDrillToHistory,
@@ -334,5 +338,1215 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
     expect(statusEl?.textContent).toContain(
       "Finish or restart your in-progress typing test before loading a new drill.",
     );
+  });
+
+  it("retries passive hydration after connection-required and failed loads on the same viewKey and merges remote + local drills without data loss", async () => {
+    const shell = document.createElement("nimi-shell") as HTMLElement & {
+      ready: boolean;
+      scope: { viewKey: string } | null;
+      snapshot: unknown;
+      getSlotState: (slotId: string) => null;
+    };
+    let currentScope: { viewKey: string } | null = { viewKey: "acct-retry-1" };
+    Object.defineProperties(shell, {
+      ready: { get: () => true, configurable: true },
+      scope: { get: () => currentScope, configurable: true },
+      snapshot: {
+        get: () => ({
+          identity: {
+            status: "signed-in",
+            viewKey: "acct-retry-1",
+            user: { displayName: "Typist" },
+          },
+          runtime: currentScope
+            ? { status: "connected" }
+            : { status: "disconnected" },
+          webView: { viewKey: "acct-retry-1", scope: currentScope },
+        }),
+        configurable: true,
+      },
+      getSlotState: { value: () => null, configurable: true },
+    });
+    const qsSpy = vi
+      .spyOn(document, "querySelector")
+      .mockImplementation((selector: string) =>
+        selector === "nimi-shell" ? shell : null,
+      );
+    document.body.appendChild(shell);
+
+    const readJson = vi.fn();
+    let runtimeCall = 0;
+    setRequireRuntimeOverride(async () => {
+      runtimeCall += 1;
+      if (runtimeCall === 1) {
+        return {
+          ok: false,
+          reason: "connecting",
+          reasonCode: NIMI_CONNECTION_REQUIRED_REASON_CODE,
+          prompted: false,
+        };
+      }
+      return {
+        ok: true,
+        scope: {
+          viewKey: "acct-retry-1",
+          signal: new AbortController().signal,
+          client: {
+            storage: { readJson },
+          },
+        } as unknown as import("@nimiplatform/app-shell").NimiAppScope,
+      };
+    });
+
+    // Attempt 1 on attach: connection-required -> MUST NOT mark hydrated
+    render(() => <NimiRuntimeBridge />);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(isAccountHistoryHydrated("acct-retry-1")).toBe(false);
+
+    // User completes a local drill & test while still unhydrated
+    recordLocalCompletedTest({
+      wpm: 126,
+      rawWpm: 130,
+      acc: 99,
+      consistency: 91,
+      mode: "time",
+      mode2: "30",
+      language: "english",
+      testDuration: 30,
+      timestamp: 1_700_000_020_000,
+    });
+    saveAiDrillToHistory({
+      title: "Local Offline Drill",
+      source: "topic",
+      topicLabel: "rust",
+      coachingTips: ["Keep steady pace."],
+      passage: "fn main prints ownership borrows cleanly",
+      words: ["fn", "main", "prints", "ownership", "borrows", "cleanly"],
+    });
+
+    // Attempt 2 on transient disconnect + reconnect: storage read fails -> MUST STILL NOT mark hydrated
+    readJson.mockRejectedValueOnce(new Error("temporary storage timeout"));
+    currentScope = null;
+    shell.dispatchEvent(
+      new CustomEvent("nimi:scope-change", {
+        detail: {
+          scope: null,
+          viewKey: "acct-retry-1",
+          retained: true,
+          reason: "transient-disconnect",
+        },
+      }),
+    );
+    currentScope = { viewKey: "acct-retry-1" };
+    shell.dispatchEvent(
+      new CustomEvent("nimi:scope-change", {
+        detail: {
+          scope: currentScope,
+          viewKey: "acct-retry-1",
+          retained: false,
+          reason: "connected",
+        },
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(readJson).toHaveBeenCalledTimes(1);
+    expect(isAccountHistoryHydrated("acct-retry-1")).toBe(false);
+    // Local history was preserved across retry!
+    expect(getAccountHistory().recentTests).toHaveLength(1);
+    expect(getAccountHistory().savedDrills).toHaveLength(1);
+
+    // Attempt 3 on reconnect with the SAME viewKey: succeeds -> merges remote + local and marks hydrated!
+    readJson.mockResolvedValueOnce({
+      relativePath: "monkeytype/v1/history.json",
+      sizeBytes: 400,
+      value: {
+        format: "monkeytype.nimi-history/v1",
+        schemaVersion: 1,
+        updatedAt: "2026-12-20T00:00:00.000Z",
+        personalBests: {
+          "time|15|english": {
+            wpm: 140,
+            rawWpm: 144,
+            acc: 99.5,
+            consistency: 95,
+            timestamp: 1_700_000_010_000,
+            mode: "time",
+            mode2: "15",
+            language: "english",
+          },
+        },
+        recentTests: [
+          {
+            id: "remote-hist-1",
+            timestamp: 1_700_000_010_000,
+            wpm: 140,
+            rawWpm: 144,
+            acc: 99.5,
+            consistency: 95,
+            mode: "time",
+            mode2: "15",
+            language: "english",
+            testDuration: 15,
+            isPb: true,
+          },
+        ],
+        savedDrills: [
+          {
+            id: "remote-drill-1",
+            title: "Remote Existing Drill",
+            source: "weakness",
+            topicLabel: "weakness",
+            coachingTips: ["Relax shoulders."],
+            passage: "alpha beta gamma delta epsilon zeta",
+            words: ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"],
+            createdAt: "2026-12-19T00:00:00.000Z",
+          },
+        ],
+      },
+    });
+
+    currentScope = null;
+    shell.dispatchEvent(
+      new CustomEvent("nimi:scope-change", {
+        detail: {
+          scope: null,
+          viewKey: "acct-retry-1",
+          retained: true,
+          reason: "transient-disconnect",
+        },
+      }),
+    );
+    currentScope = { viewKey: "acct-retry-1" };
+    shell.dispatchEvent(
+      new CustomEvent("nimi:scope-change", {
+        detail: {
+          scope: currentScope,
+          viewKey: "acct-retry-1",
+          retained: false,
+          reason: "connected",
+        },
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(readJson).toHaveBeenCalledTimes(2);
+    expect(isAccountHistoryHydrated("acct-retry-1")).toBe(true);
+    expect(getAccountHistory().recentTests).toHaveLength(2);
+    expect(getAccountHistory().savedDrills.map((d) => d.title)).toEqual([
+      "Local Offline Drill",
+      "Remote Existing Drill",
+    ]);
+    expect(getAccountHistory().personalBests["time|15|english"]?.wpm).toBe(140);
+    expect(getAccountHistory().personalBests["time|30|english"]?.wpm).toBe(126);
+    expect(getNimiSyncMeta().status).toBe("unsynced");
+    qsSpy.mockRestore();
+  });
+
+  it("hydrates when attach observes webView.viewKey before runtime connects and runtime later connects via nimi:state-change", async () => {
+    const shell = document.createElement("nimi-shell") as HTMLElement & {
+      ready: boolean;
+      scope: { viewKey: string } | null;
+      snapshot: unknown;
+      getSlotState: (slotId: string) => null;
+    };
+    let currentScope: { viewKey: string } | null = null;
+    let runtimeStatus: "connecting" | "connected" = "connecting";
+    Object.defineProperties(shell, {
+      ready: { get: () => true, configurable: true },
+      scope: { get: () => currentScope, configurable: true },
+      snapshot: {
+        get: () => ({
+          identity: {
+            status: "signed-in",
+            viewKey: "acct-early-attach",
+            user: { displayName: "Typist" },
+          },
+          runtime: { status: runtimeStatus },
+          webView: { viewKey: "acct-early-attach", scope: currentScope },
+        }),
+        configurable: true,
+      },
+      getSlotState: { value: () => null, configurable: true },
+    });
+    const qsSpy = vi
+      .spyOn(document, "querySelector")
+      .mockImplementation((selector: string) =>
+        selector === "nimi-shell" ? shell : null,
+      );
+    document.body.appendChild(shell);
+
+    const readJson = vi.fn(async () => ({
+      relativePath: "monkeytype/v1/history.json",
+      sizeBytes: 256,
+      value: {
+        format: "monkeytype.nimi-history/v1",
+        schemaVersion: 1,
+        updatedAt: "2026-12-20T00:00:00.000Z",
+        personalBests: {},
+        recentTests: [
+          {
+            id: "remote-early-1",
+            timestamp: 1_700_000_005_000,
+            wpm: 115,
+            rawWpm: 118,
+            acc: 98,
+            consistency: 89,
+            mode: "time",
+            mode2: "30",
+            language: "english",
+            testDuration: 30,
+            isPb: true,
+          },
+        ],
+        savedDrills: [],
+      },
+    }));
+
+    setRequireRuntimeOverride(async () => ({
+      ok: true,
+      scope: {
+        viewKey: "acct-early-attach",
+        signal: new AbortController().signal,
+        client: { storage: { readJson } },
+      } as unknown as import("@nimiplatform/app-shell").NimiAppScope,
+    }));
+
+    render(() => <NimiRuntimeBridge />);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Bucket activated immediately so local tests stay isolated from guest,
+    // while hydration waits for runtime to actually connect.
+    expect(getActiveAccountViewKey()).toBe("acct-early-attach");
+    expect(isAccountHistoryHydrated("acct-early-attach")).toBe(false);
+    expect(readJson).not.toHaveBeenCalled();
+
+    recordLocalCompletedTest({
+      wpm: 128,
+      rawWpm: 132,
+      acc: 99,
+      consistency: 92,
+      mode: "time",
+      mode2: "30",
+      language: "english",
+      testDuration: 30,
+      timestamp: 1_700_000_009_000,
+    });
+
+    // Runtime connects via nimi:state-change on the SAME viewKey
+    currentScope = { viewKey: "acct-early-attach" };
+    runtimeStatus = "connected";
+    shell.dispatchEvent(new CustomEvent("nimi:state-change"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(readJson).toHaveBeenCalledTimes(1);
+    expect(isAccountHistoryHydrated("acct-early-attach")).toBe(true);
+    expect(getAccountHistory().recentTests).toHaveLength(2);
+    qsSpy.mockRestore();
+  });
+
+  it("marks viewKey hydrated when first load returns not-found, skips redundant reload on reconnect, and saves cleanly", async () => {
+    const shell = document.createElement("nimi-shell") as HTMLElement & {
+      ready: boolean;
+      scope: { viewKey: string } | null;
+      snapshot: unknown;
+      getSlotState: (slotId: string) => null;
+    };
+    let currentScope: { viewKey: string } | null = { viewKey: "acct-empty-1" };
+    Object.defineProperties(shell, {
+      ready: { get: () => true, configurable: true },
+      scope: { get: () => currentScope, configurable: true },
+      snapshot: {
+        get: () => ({
+          identity: {
+            status: "signed-in",
+            viewKey: "acct-empty-1",
+            user: { displayName: "Typist" },
+          },
+          runtime: currentScope
+            ? { status: "connected" }
+            : { status: "disconnected" },
+          webView: { viewKey: "acct-empty-1", scope: currentScope },
+        }),
+        configurable: true,
+      },
+      getSlotState: { value: () => null, configurable: true },
+    });
+    const qsSpy = vi
+      .spyOn(document, "querySelector")
+      .mockImplementation((selector: string) =>
+        selector === "nimi-shell" ? shell : null,
+      );
+    document.body.appendChild(shell);
+
+    const readJson = vi.fn(async () => {
+      const err = new Error("not-found") as Error & { code: string };
+      err.name = "BridgeError";
+      err.code = "not-found";
+      throw err;
+    });
+    const writeJson = vi.fn(async (_path: string, value: unknown) => ({
+      relativePath: "monkeytype/v1/history.json",
+      sizeBytes: new TextEncoder().encode(JSON.stringify(value)).byteLength,
+    }));
+
+    setRequireRuntimeOverride(async () => ({
+      ok: true,
+      scope: {
+        viewKey: "acct-empty-1",
+        signal: new AbortController().signal,
+        client: { storage: { readJson, writeJson } },
+      } as unknown as import("@nimiplatform/app-shell").NimiAppScope,
+    }));
+
+    render(() => <NimiRuntimeBridge />);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(readJson).toHaveBeenCalledTimes(1);
+    expect(isAccountHistoryHydrated("acct-empty-1")).toBe(true);
+
+    // Reconnect on the SAME viewKey must NOT redundantly reload remote history
+    currentScope = null;
+    shell.dispatchEvent(
+      new CustomEvent("nimi:scope-change", {
+        detail: {
+          scope: null,
+          viewKey: "acct-empty-1",
+          retained: true,
+          reason: "transient-disconnect",
+        },
+      }),
+    );
+    currentScope = { viewKey: "acct-empty-1" };
+    shell.dispatchEvent(
+      new CustomEvent("nimi:scope-change", {
+        detail: {
+          scope: currentScope,
+          viewKey: "acct-empty-1",
+          retained: false,
+          reason: "connected",
+        },
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(readJson).toHaveBeenCalledTimes(1);
+
+    // Explicit save from NimiCoachDrawer succeeds cleanly without another readJson
+    recordLocalCompletedTest({
+      wpm: 108,
+      rawWpm: 112,
+      acc: 97.5,
+      consistency: 88,
+      mode: "time",
+      mode2: "30",
+      language: "english",
+      testDuration: 30,
+    });
+    openCoachDrawer("sync");
+    const { getByTestId } = render(() => <NimiCoachDrawer />);
+    fireEvent.click(getByTestId("nimi-sync-save-btn"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(readJson).toHaveBeenCalledTimes(1);
+    expect(writeJson).toHaveBeenCalledTimes(1);
+    expect(getNimiSyncMeta().status).toBe("synced");
+    qsSpy.mockRestore();
+  });
+
+  it("clears hydrated state and cancels in-flight hydration on account switch, sign-out, and revocation so stale loads cannot leak", async () => {
+    const shell = document.createElement("nimi-shell") as HTMLElement & {
+      ready: boolean;
+      scope: { viewKey: string } | null;
+      snapshot: unknown;
+      getSlotState: (slotId: string) => null;
+    };
+    let currentScope: { viewKey: string } | null = { viewKey: "acct-A" };
+    Object.defineProperties(shell, {
+      ready: { get: () => true, configurable: true },
+      scope: { get: () => currentScope, configurable: true },
+      snapshot: {
+        get: () => ({
+          identity: currentScope
+            ? {
+                status: "signed-in",
+                viewKey: currentScope.viewKey,
+                user: { displayName: "Typist" },
+              }
+            : { status: "signed-out" },
+          runtime: currentScope
+            ? { status: "connected" }
+            : { status: "disconnected" },
+          webView: currentScope
+            ? { viewKey: currentScope.viewKey, scope: currentScope }
+            : null,
+        }),
+        configurable: true,
+      },
+      getSlotState: { value: () => null, configurable: true },
+    });
+    const qsSpy = vi
+      .spyOn(document, "querySelector")
+      .mockImplementation((selector: string) =>
+        selector === "nimi-shell" ? shell : null,
+      );
+    document.body.appendChild(shell);
+
+    let resolveAcctARead!: (value: unknown) => void;
+    const acctAReadPromise = new Promise((resolve) => {
+      resolveAcctARead = resolve;
+    });
+    let resolveAcctBRead!: (value: unknown) => void;
+    const acctBReadPromise = new Promise((resolve) => {
+      resolveAcctBRead = resolve;
+    });
+    const readJsonAcctA = vi.fn(async () => acctAReadPromise);
+    const readJsonAcctB = vi.fn(async () => acctBReadPromise);
+
+    setRequireRuntimeOverride(async () => {
+      const vk = currentScope?.viewKey ?? "";
+      return {
+        ok: true,
+        scope: {
+          viewKey: vk,
+          signal: new AbortController().signal,
+          client: {
+            storage: {
+              readJson: vk === "acct-A" ? readJsonAcctA : readJsonAcctB,
+            },
+          },
+        } as unknown as import("@nimiplatform/app-shell").NimiAppScope,
+      };
+    });
+
+    render(() => <NimiRuntimeBridge />);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(readJsonAcctA).toHaveBeenCalledTimes(1);
+
+    // Switch account acct-A -> acct-B while acct-A load is still in flight
+    currentScope = { viewKey: "acct-B" };
+    shell.dispatchEvent(
+      new CustomEvent("nimi:scope-change", {
+        detail: {
+          scope: currentScope,
+          viewKey: "acct-B",
+          retained: false,
+          reason: "session-changed",
+        },
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(isAccountHistoryHydrated("acct-A")).toBe(false);
+    expect(readJsonAcctB).toHaveBeenCalledTimes(1);
+
+    // Late stale response from acct-A resolves -> MUST NOT apply to acct-B or mark acct-B hydrated
+    resolveAcctARead({
+      relativePath: "monkeytype/v1/history.json",
+      sizeBytes: 256,
+      value: {
+        format: "monkeytype.nimi-history/v1",
+        schemaVersion: 1,
+        updatedAt: "2026-12-20T00:00:00.000Z",
+        personalBests: {},
+        recentTests: [
+          {
+            id: "secret-acct-A-test",
+            timestamp: 1_700_000_001_000,
+            wpm: 155,
+            rawWpm: 160,
+            acc: 99,
+            consistency: 95,
+            mode: "time",
+            mode2: "30",
+            language: "english",
+            testDuration: 30,
+            isPb: true,
+          },
+        ],
+        savedDrills: [],
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(getActiveAccountViewKey()).toBe("acct-B");
+    expect(isAccountHistoryHydrated("acct-B")).toBe(false);
+    expect(getAccountHistory().recentTests).toHaveLength(0);
+
+    // Now revoke while acct-B load is still in flight
+    currentScope = null;
+    shell.dispatchEvent(new CustomEvent("nimi:revoked"));
+    resolveAcctBRead({
+      relativePath: "monkeytype/v1/history.json",
+      sizeBytes: 256,
+      value: {
+        format: "monkeytype.nimi-history/v1",
+        schemaVersion: 1,
+        updatedAt: "2026-12-20T00:00:00.000Z",
+        personalBests: {},
+        recentTests: [
+          {
+            id: "secret-acct-B-test",
+            timestamp: 1_700_000_002_000,
+            wpm: 145,
+            rawWpm: 150,
+            acc: 98,
+            consistency: 93,
+            mode: "time",
+            mode2: "30",
+            language: "english",
+            testDuration: 30,
+            isPb: true,
+          },
+        ],
+        savedDrills: [],
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(getActiveAccountViewKey()).toBeNull();
+    expect(isAccountHistoryHydrated("acct-B")).toBe(false);
+    expect(getAccountHistory().recentTests).toHaveLength(0);
+    expect(getGuestHistory().recentTests).toHaveLength(0);
+
+    // Sign back into acct-B and confirm hydrated, then explicit sign-out clears hydrated state
+    readJsonAcctB.mockResolvedValueOnce({
+      relativePath: "monkeytype/v1/history.json",
+      sizeBytes: 200,
+      value: {
+        format: "monkeytype.nimi-history/v1",
+        schemaVersion: 1,
+        updatedAt: "2026-12-20T00:00:00.000Z",
+        personalBests: {},
+        recentTests: [],
+        savedDrills: [],
+      },
+    });
+    currentScope = { viewKey: "acct-B" };
+    shell.dispatchEvent(
+      new CustomEvent("nimi:scope-change", {
+        detail: {
+          scope: currentScope,
+          viewKey: "acct-B",
+          retained: false,
+          reason: "connected",
+        },
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(isAccountHistoryHydrated("acct-B")).toBe(true);
+
+    currentScope = null;
+    shell.dispatchEvent(
+      new CustomEvent("nimi:scope-change", {
+        detail: {
+          scope: null,
+          viewKey: null,
+          retained: false,
+          reason: "signed-out",
+        },
+      }),
+    );
+    expect(isAccountHistoryHydrated("acct-B")).toBe(false);
+    expect(getActiveAccountViewKey()).toBeNull();
+    qsSpy.mockRestore();
+  });
+
+  it("merges remote history during explicit Save to Nimi PC in NimiCoachDrawer when initial hydration had not succeeded", async () => {
+    const shell = document.createElement("nimi-shell") as HTMLElement & {
+      ready: boolean;
+      scope: { viewKey: string } | null;
+      snapshot: unknown;
+      getSlotState: (slotId: string) => null;
+    };
+    const currentScope = { viewKey: "acct-drawer-save" };
+    Object.defineProperties(shell, {
+      ready: { get: () => true, configurable: true },
+      scope: { get: () => currentScope, configurable: true },
+      snapshot: {
+        get: () => ({
+          identity: {
+            status: "signed-in",
+            viewKey: "acct-drawer-save",
+            user: { displayName: "Typist" },
+          },
+          runtime: { status: "connected" },
+          webView: { viewKey: "acct-drawer-save", scope: currentScope },
+        }),
+        configurable: true,
+      },
+      getSlotState: { value: () => null, configurable: true },
+    });
+    const qsSpy = vi
+      .spyOn(document, "querySelector")
+      .mockImplementation((selector: string) =>
+        selector === "nimi-shell" ? shell : null,
+      );
+    document.body.appendChild(shell);
+
+    const readJson = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("initial cold read failed"))
+      .mockResolvedValueOnce({
+        relativePath: "monkeytype/v1/history.json",
+        sizeBytes: 300,
+        value: {
+          format: "monkeytype.nimi-history/v1",
+          schemaVersion: 1,
+          updatedAt: "2026-12-20T00:00:00.000Z",
+          personalBests: {
+            "time|60|english": {
+              wpm: 118,
+              rawWpm: 121,
+              acc: 98.5,
+              consistency: 90,
+              timestamp: 1_700_000_001_000,
+              mode: "time",
+              mode2: "60",
+              language: "english",
+            },
+          },
+          recentTests: [
+            {
+              id: "remote-saved-1",
+              timestamp: 1_700_000_001_000,
+              wpm: 118,
+              rawWpm: 121,
+              acc: 98.5,
+              consistency: 90,
+              mode: "time",
+              mode2: "60",
+              language: "english",
+              testDuration: 60,
+              isPb: true,
+            },
+          ],
+          savedDrills: [],
+        },
+      });
+    const writeJson = vi.fn(async (_path: string, value: unknown) => ({
+      relativePath: "monkeytype/v1/history.json",
+      sizeBytes: new TextEncoder().encode(JSON.stringify(value)).byteLength,
+    }));
+
+    setRequireRuntimeOverride(async () => ({
+      ok: true,
+      scope: {
+        viewKey: "acct-drawer-save",
+        signal: new AbortController().signal,
+        client: { storage: { readJson, writeJson } },
+      } as unknown as import("@nimiplatform/app-shell").NimiAppScope,
+    }));
+
+    render(() => <NimiRuntimeBridge />);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(isAccountHistoryHydrated("acct-drawer-save")).toBe(false);
+
+    recordLocalCompletedTest({
+      wpm: 130,
+      rawWpm: 134,
+      acc: 99,
+      consistency: 92,
+      mode: "time",
+      mode2: "30",
+      language: "english",
+      testDuration: 30,
+      timestamp: 1_700_000_005_000,
+    });
+
+    openCoachDrawer("sync");
+    const { container, getByTestId } = render(() => <NimiCoachDrawer />);
+    fireEvent.click(getByTestId("nimi-sync-save-btn"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(writeJson).toHaveBeenCalledTimes(1);
+    const writtenDoc = writeJson.mock.calls[0]?.[1] as {
+      recentTests: { id: string }[];
+      personalBests: Record<string, { wpm: number }>;
+    };
+    expect(writtenDoc.recentTests).toHaveLength(2);
+    expect(writtenDoc.personalBests["time|60|english"]?.wpm).toBe(118);
+    expect(writtenDoc.personalBests["time|30|english"]?.wpm).toBe(130);
+    expect(isAccountHistoryHydrated("acct-drawer-save")).toBe(true);
+    expect(getAccountHistory().recentTests).toHaveLength(2);
+    expect(container.querySelector("[role='status']")?.textContent).toContain(
+      "Saved 2 PBs, 2 tests, and 0 drills to Nimi PC.",
+    );
+    qsSpy.mockRestore();
+  });
+
+  it("cancels an in-flight hydration on transient disconnect so reconnect immediately retries and ignores stale resolution", async () => {
+    const shell = document.createElement("nimi-shell") as HTMLElement & {
+      ready: boolean;
+      scope: { viewKey: string } | null;
+      snapshot: unknown;
+      getSlotState: (slotId: string) => null;
+    };
+    let currentScope: { viewKey: string } | null = { viewKey: "acct-inflight-1" };
+    Object.defineProperties(shell, {
+      ready: { get: () => true, configurable: true },
+      scope: { get: () => currentScope, configurable: true },
+      snapshot: {
+        get: () => ({
+          identity: {
+            status: "signed-in",
+            viewKey: "acct-inflight-1",
+            user: { displayName: "Typist" },
+          },
+          runtime: currentScope
+            ? { status: "connected" }
+            : { status: "disconnected" },
+          webView: { viewKey: "acct-inflight-1", scope: currentScope },
+        }),
+        configurable: true,
+      },
+      getSlotState: { value: () => null, configurable: true },
+    });
+    const qsSpy = vi
+      .spyOn(document, "querySelector")
+      .mockImplementation((selector: string) =>
+        selector === "nimi-shell" ? shell : null,
+      );
+    document.body.appendChild(shell);
+
+    let resolveFirstRead!: (value: unknown) => void;
+    const firstReadPromise = new Promise((resolve) => {
+      resolveFirstRead = resolve;
+    });
+    const readJson = vi
+      .fn()
+      .mockImplementationOnce(async () => firstReadPromise)
+      .mockResolvedValueOnce({
+        relativePath: "monkeytype/v1/history.json",
+        sizeBytes: 256,
+        value: {
+          format: "monkeytype.nimi-history/v1",
+          schemaVersion: 1,
+          updatedAt: "2026-12-21T00:00:00.000Z",
+          personalBests: {},
+          recentTests: [
+            {
+              id: "fresh-reconnect-test",
+              timestamp: 1_700_000_050_000,
+              wpm: 138,
+              rawWpm: 141,
+              acc: 99,
+              consistency: 93,
+              mode: "time",
+              mode2: "30",
+              language: "english",
+              testDuration: 30,
+              isPb: true,
+            },
+          ],
+          savedDrills: [],
+        },
+      });
+
+    setRequireRuntimeOverride(async () => ({
+      ok: true,
+      scope: {
+        viewKey: "acct-inflight-1",
+        signal: new AbortController().signal,
+        client: { storage: { readJson } },
+      } as unknown as import("@nimiplatform/app-shell").NimiAppScope,
+    }));
+
+    render(() => <NimiRuntimeBridge />);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(readJson).toHaveBeenCalledTimes(1);
+    expect(isAccountHistoryHydrated("acct-inflight-1")).toBe(false);
+
+    // Transient disconnect while Load #1 is still hanging
+    currentScope = null;
+    shell.dispatchEvent(
+      new CustomEvent("nimi:scope-change", {
+        detail: {
+          scope: null,
+          viewKey: "acct-inflight-1",
+          retained: true,
+          reason: "transient-disconnect",
+        },
+      }),
+    );
+
+    // Reconnect on the SAME viewKey BEFORE Load #1 settles -> must start Load #2 immediately
+    currentScope = { viewKey: "acct-inflight-1" };
+    shell.dispatchEvent(
+      new CustomEvent("nimi:scope-change", {
+        detail: {
+          scope: currentScope,
+          viewKey: "acct-inflight-1",
+          retained: false,
+          reason: "connected",
+        },
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(readJson).toHaveBeenCalledTimes(2);
+    expect(isAccountHistoryHydrated("acct-inflight-1")).toBe(true);
+    expect(getAccountHistory().recentTests.map((t) => t.id)).toEqual([
+      "fresh-reconnect-test",
+    ]);
+
+    // Stale Load #1 resolves late -> must be ignored without clobbering Load #2
+    resolveFirstRead({
+      relativePath: "monkeytype/v1/history.json",
+      sizeBytes: 200,
+      value: {
+        format: "monkeytype.nimi-history/v1",
+        schemaVersion: 1,
+        updatedAt: "2026-12-18T00:00:00.000Z",
+        personalBests: {},
+        recentTests: [
+          {
+            id: "stale-first-test",
+            timestamp: 1_700_000_001_000,
+            wpm: 80,
+            rawWpm: 82,
+            acc: 94,
+            consistency: 80,
+            mode: "time",
+            mode2: "30",
+            language: "english",
+            testDuration: 30,
+            isPb: false,
+          },
+        ],
+        savedDrills: [],
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(getAccountHistory().recentTests.map((t) => t.id)).toEqual([
+      "fresh-reconnect-test",
+    ]);
+    qsSpy.mockRestore();
+  });
+
+  it("handles real Hosted Web webView.viewKey ('web-1-1') with rotating scope.viewKey ('connection-1' -> 'connection-2') and synchronous scope-change + state-change across connect, transient disconnect, save, delete, and restore", async () => {
+    const shell = document.createElement("nimi-shell") as HTMLElement & {
+      ready: boolean;
+      scope: import("@nimiplatform/app-shell").NimiAppScope | null;
+      snapshot: unknown;
+      getSlotState: (slotId: string) => null;
+    };
+
+    let remoteDoc: Record<string, unknown> = {
+      format: "monkeytype.nimi-history/v1",
+      schemaVersion: 1,
+      updatedAt: "2026-12-20T00:00:00.000Z",
+      personalBests: {
+        "time|60|english": {
+          wpm: 120,
+          rawWpm: 124,
+          acc: 98.5,
+          consistency: 91,
+          timestamp: 1_700_000_001_000,
+          mode: "time",
+          mode2: "60",
+          language: "english",
+        },
+      },
+      recentTests: [
+        {
+          id: "remote-web-1",
+          timestamp: 1_700_000_001_000,
+          wpm: 120,
+          rawWpm: 124,
+          acc: 98.5,
+          consistency: 91,
+          mode: "time",
+          mode2: "60",
+          language: "english",
+          testDuration: 60,
+          isPb: true,
+        },
+      ],
+      savedDrills: [
+        {
+          id: "remote-web-drill-1",
+          title: "Remote Hosted Web Drill",
+          source: "weakness",
+          topicLabel: "weakness",
+          coachingTips: ["Keep even rhythm."],
+          passage: "steady fingers guide clean smooth typing flow",
+          words: ["steady", "fingers", "guide", "clean", "smooth", "typing", "flow"],
+          createdAt: "2026-12-19T00:00:00.000Z",
+        },
+      ],
+    };
+
+    const readJson = vi.fn(async () => ({
+      relativePath: "monkeytype/v1/history.json",
+      sizeBytes: new TextEncoder().encode(JSON.stringify(remoteDoc)).byteLength,
+      value: structuredClone(remoteDoc),
+    }));
+    const writeJson = vi.fn(async (_path: string, value: unknown) => {
+      remoteDoc = structuredClone(value as Record<string, unknown>);
+      return {
+        relativePath: "monkeytype/v1/history.json",
+        sizeBytes: new TextEncoder().encode(JSON.stringify(value)).byteLength,
+      };
+    });
+
+    let ac = new AbortController();
+    let currentScope: import("@nimiplatform/app-shell").NimiAppScope | null = null;
+    let runtimeStatus: "connecting" | "connected" | "recovering" = "connecting";
+
+    Object.defineProperties(shell, {
+      ready: { get: () => true, configurable: true },
+      scope: { get: () => currentScope, configurable: true },
+      snapshot: {
+        get: () => ({
+          identity: {
+            status: "signed-in",
+            viewKey: "identity-1",
+            user: { displayName: "Hosted Typist" },
+          },
+          runtime:
+            runtimeStatus === "connected" && currentScope
+              ? { status: "connected", scope: currentScope }
+              : { status: runtimeStatus },
+          webView: { viewKey: "web-1-1", scope: currentScope },
+          pendingRevocation: false,
+        }),
+        configurable: true,
+      },
+      getSlotState: { value: () => null, configurable: true },
+    });
+    const qsSpy = vi
+      .spyOn(document, "querySelector")
+      .mockImplementation((selector: string) =>
+        selector === "nimi-shell" ? shell : null,
+      );
+    document.body.appendChild(shell);
+
+    setRequireRuntimeOverride(async () => {
+      if (!currentScope || currentScope.signal.aborted) {
+        return {
+          ok: false,
+          reason: "disconnected",
+          reasonCode: NIMI_CONNECTION_REQUIRED_REASON_CODE,
+          prompted: false,
+        };
+      }
+      return { ok: true, scope: currentScope };
+    });
+
+    // (c) Attach while disconnected with retained webView.viewKey = "web-1-1"
+    render(() => <NimiRuntimeBridge />);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(getActiveAccountViewKey()).toBe("web-1-1");
+    expect(isAccountHistoryHydrated("web-1-1")).toBe(false);
+    expect(readJson).not.toHaveBeenCalled();
+
+    // User creates a local drill while still disconnected
+    const localDrill = saveAiDrillToHistory({
+      title: "Local Pre-Connect Drill",
+      source: "topic",
+      topicLabel: "async",
+      coachingTips: ["Stay relaxed."],
+      passage: "async await promise resolve reject cleanly",
+      words: ["async", "await", "promise", "resolve", "reject", "cleanly"],
+    });
+    expect(getAccountHistory().savedDrills).toHaveLength(1);
+
+    // (a) Initial connect with scope.viewKey = "connection-1" & synchronous scope-change + state-change
+    currentScope = {
+      viewKey: "connection-1",
+      signal: ac.signal,
+      client: { storage: { readJson, writeJson } },
+    } as unknown as import("@nimiplatform/app-shell").NimiAppScope;
+    runtimeStatus = "connected";
+    shell.dispatchEvent(
+      new CustomEvent("nimi:scope-change", {
+        detail: {
+          scope: currentScope,
+          viewKey: "web-1-1",
+          retained: false,
+          reason: "connected",
+        },
+      }),
+    );
+    shell.dispatchEvent(new CustomEvent("nimi:state-change"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Must hydrate & merge without wiping local drill or firing spurious account-switched
+    expect(readJson).toHaveBeenCalledTimes(1);
+    expect(getActiveAccountViewKey()).toBe("web-1-1");
+    expect(isAccountHistoryHydrated("web-1-1")).toBe(true);
+    expect(getAccountHistory().savedDrills.map((d) => d.title)).toEqual([
+      "Local Pre-Connect Drill",
+      "Remote Hosted Web Drill",
+    ]);
+    expect(getAccountHistory().recentTests).toHaveLength(1);
+
+    // (b) Transient disconnect aborts connection-1, retains web-1-1, preserves drills
+    ac.abort();
+    currentScope = null;
+    runtimeStatus = "recovering";
+    shell.dispatchEvent(
+      new CustomEvent("nimi:disconnected", {
+        detail: { manual: false, retained: true },
+      }),
+    );
+    shell.dispatchEvent(
+      new CustomEvent("nimi:scope-change", {
+        detail: {
+          scope: null,
+          viewKey: "web-1-1",
+          retained: true,
+          reason: "transient-disconnect",
+        },
+      }),
+    );
+    shell.dispatchEvent(new CustomEvent("nimi:state-change"));
+    expect(getAccountHistory().savedDrills).toHaveLength(2);
+
+    // Reconnect with rotating scope.viewKey = "connection-2", SAME webView.viewKey = "web-1-1"
+    ac = new AbortController();
+    currentScope = {
+      viewKey: "connection-2",
+      signal: ac.signal,
+      client: { storage: { readJson, writeJson } },
+    } as unknown as import("@nimiplatform/app-shell").NimiAppScope;
+    runtimeStatus = "connected";
+    shell.dispatchEvent(
+      new CustomEvent("nimi:scope-change", {
+        detail: {
+          scope: currentScope,
+          viewKey: "web-1-1",
+          retained: false,
+          reason: "connected",
+        },
+      }),
+    );
+    shell.dispatchEvent(new CustomEvent("nimi:state-change"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Still hydrated on web-1-1 -> no redundant reload, no wipe
+    expect(readJson).toHaveBeenCalledTimes(1);
+    expect(isAccountHistoryHydrated("web-1-1")).toBe(true);
+    expect(getAccountHistory().savedDrills).toHaveLength(2);
+
+    // (d) & (e) Delete a drill and explicitly Save via NimiCoachDrawer on connection-2:
+    // MUST skip redundant pre-read and preserve deletion in remote storage!
+    openCoachDrawer("sync");
+    const { container, getByTestId } = render(() => <NimiCoachDrawer />);
+
+    fireEvent.click(getByTestId("nimi-sync-save-btn"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(readJson).toHaveBeenCalledTimes(1);
+    expect(writeJson).toHaveBeenCalledTimes(1);
+    expect(getNimiSyncMeta().status).toBe("synced");
+
+    deleteSavedDrillFromHistory(localDrill.id);
+    expect(getAccountHistory().savedDrills).toHaveLength(1);
+
+    fireEvent.click(getByTestId("nimi-sync-save-btn"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(readJson).toHaveBeenCalledTimes(1);
+    expect(writeJson).toHaveBeenCalledTimes(2);
+    expect(
+      (remoteDoc["savedDrills"] as { title: string }[]).map((d) => d.title),
+    ).toEqual(["Remote Hosted Web Drill"]);
+
+    // (d) Explicit Restore via NimiCoachDrawer on connection-2 works cleanly with webView.viewKey = "web-1-1"
+    fireEvent.click(getByTestId("nimi-sync-restore-btn"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(readJson).toHaveBeenCalledTimes(2);
+    expect(container.querySelector("[role='status']")?.textContent).toContain(
+      "Restored 1 PBs, 1 tests, and 1 drills from Nimi PC.",
+    );
+
+    qsSpy.mockRestore();
+  });
+
+  it("ignores mid-flight revocation during explicit Restore when initialViewKey is null without mutating guest state", async () => {
+    // Seed guest history and verify guest-local syncMeta
+    recordLocalCompletedTest({
+      wpm: 92,
+      rawWpm: 95,
+      acc: 97,
+      consistency: 85,
+      mode: "time",
+      mode2: "30",
+      language: "english",
+      testDuration: 30,
+    });
+    expect(getActiveAccountViewKey()).toBeNull();
+    expect(getGuestHistory().recentTests).toHaveLength(1);
+    expect(getNimiSyncMeta().status).toBe("guest-local");
+
+    const ac = new AbortController();
+    let resolveRead!: (value: unknown) => void;
+    const readPromise = new Promise((resolve) => {
+      resolveRead = resolve;
+    });
+
+    setRequireRuntimeOverride(async () => ({
+      ok: true,
+      scope: {
+        viewKey: "connection-revoked",
+        signal: ac.signal,
+        client: {
+          storage: {
+            readJson: vi.fn(async () => readPromise),
+          },
+        },
+      } as unknown as import("@nimiplatform/app-shell").NimiAppScope,
+    }));
+
+    openCoachDrawer("sync");
+    const { container, getByTestId } = render(() => <NimiCoachDrawer />);
+
+    fireEvent.click(getByTestId("nimi-sync-restore-btn"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Mid-flight revocation aborts scope signal while activeAccountViewKey remains null
+    ac.abort();
+    resolveRead({
+      relativePath: "monkeytype/v1/history.json",
+      sizeBytes: 256,
+      value: {
+        format: "monkeytype.nimi-history/v1",
+        schemaVersion: 1,
+        updatedAt: "2026-12-20T00:00:00.000Z",
+        personalBests: {},
+        recentTests: [
+          {
+            id: "revoked-remote-test",
+            timestamp: 1_700_000_001_000,
+            wpm: 160,
+            rawWpm: 165,
+            acc: 99,
+            consistency: 96,
+            mode: "time",
+            mode2: "30",
+            language: "english",
+            testDuration: 30,
+            isPb: true,
+          },
+        ],
+        savedDrills: [],
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Complete no-op on guest state, account cache, and syncMeta
+    expect(getActiveAccountViewKey()).toBeNull();
+    expect(getAccountHistory().recentTests).toHaveLength(0);
+    expect(getGuestHistory().recentTests).toHaveLength(1);
+    expect(getNimiSyncMeta().status).toBe("guest-local");
+    expect(container.querySelector("[role='status']")).toBeNull();
+
+    // Direct call to hydrateAccountHistoryFromRemote while guest is also a complete no-op
+    const applied = hydrateAccountHistoryFromRemote(getGuestHistory(), {
+      lastSyncedAt: "2026-12-20T00:00:00.000Z",
+      sizeBytes: 128,
+      storageKind: "json",
+    });
+    expect(applied).toBe(false);
+    expect(getAccountHistory().recentTests).toHaveLength(0);
+    expect(getNimiSyncMeta().status).toBe("guest-local");
   });
 });
