@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NIMI_CONNECTION_REQUIRED_REASON_CODE } from "@nimiplatform/app-shell";
 
@@ -35,6 +35,7 @@ import { NimiCoachDrawer } from "../../src/ts/nimi/NimiCoachDrawer";
 import { NimiRuntimeBridge } from "../../src/ts/nimi/NimiRuntimeBridge";
 import { setRequireRuntimeOverride } from "../../src/ts/nimi/runtime";
 import { saveHistoryToNimiPc } from "../../src/ts/nimi/storage-sync";
+import type { NimiMonkeytypeHistoryV1 } from "../../src/ts/nimi/types";
 
 describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
   beforeEach(() => {
@@ -1464,6 +1465,153 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
     );
 
     qsSpy.mockRestore();
+  });
+
+  describe("manual Restore from PC", () => {
+    const viewKey = "acct-restore";
+
+    beforeEach(() => {
+      activateAccountHistoryBucket(viewKey);
+      saveAiDrillToHistory({
+        title: "Steady pace",
+        source: "topic",
+        topicLabel: "warm-up",
+        coachingTips: [],
+        passage: "keep a steady pace",
+        words: ["keep", "a", "steady", "pace"],
+      });
+    });
+
+    const startRestore = async (): Promise<{
+      drawer: ReturnType<typeof render>;
+      writeJson: ReturnType<typeof vi.fn>;
+      finish: (history: NimiMonkeytypeHistoryV1 | null) => Promise<void>;
+    }> => {
+      const started = Promise.withResolvers<undefined>();
+      const remote = Promise.withResolvers<NimiMonkeytypeHistoryV1 | null>();
+      const writeJson = vi.fn(async () => ({ sizeBytes: 128 }));
+      setRequireRuntimeOverride(async () => ({
+        ok: true,
+        scope: {
+          viewKey,
+          signal: new AbortController().signal,
+          client: {
+            storage: {
+              readJson: async () => {
+                started.resolve(undefined);
+                return { value: await remote.promise, sizeBytes: 256 };
+              },
+              writeJson,
+            },
+          },
+        } as unknown as import("@nimiplatform/app-shell").NimiAppScope,
+      }));
+      openCoachDrawer("sync");
+      const drawer = render(() => <NimiCoachDrawer />);
+      const button = drawer.getByTestId("nimi-sync-restore-btn");
+      fireEvent.click(button);
+      await started.promise;
+      expect(button).toBeDisabled();
+      return {
+        drawer,
+        writeJson,
+        finish: async (history: NimiMonkeytypeHistoryV1 | null) => {
+          remote.resolve(history);
+          await waitFor(() => expect(button).toBeEnabled());
+        },
+      };
+    };
+
+    it("keeps a drill deleted during restore out of the next save", async () => {
+      const snapshot = getAccountHistory();
+      const { drawer, finish, writeJson } = await startRestore();
+      fireEvent.click(drawer.getByLabelText("Delete Steady pace"));
+      await finish(snapshot);
+
+      expect(getAccountHistory().savedDrills).toHaveLength(0);
+      expect(getNimiSyncMeta()).toMatchObject({
+        status: "unsynced",
+        drillCount: 0,
+      });
+      expect(isAccountHistoryHydrated(viewKey)).toBe(false);
+      expect(drawer.getByRole("status")).toHaveTextContent(/restore skipped/i);
+
+      const save = drawer.getByTestId("nimi-sync-save-btn");
+      fireEvent.click(save);
+      await waitFor(() => expect(save).toBeEnabled());
+      expect(writeJson).toHaveBeenCalledWith(
+        "monkeytype/v1/history.json",
+        expect.objectContaining({ savedDrills: [] }),
+      );
+      expect(getNimiSyncMeta().status).toBe("synced");
+    });
+
+    it("preserves a new score and personal best recorded during restore", async () => {
+      markAccountHistoryHydrated(viewKey);
+      const snapshot = getAccountHistory();
+      const { drawer, finish } = await startRestore();
+      const { entry } = recordLocalCompletedTest({
+        wpm: 114,
+        rawWpm: 119,
+        acc: 98,
+        consistency: 90,
+        mode: "time",
+        mode2: "30",
+        language: "english",
+        testDuration: 30,
+      });
+      await finish(snapshot);
+
+      expect(getAccountHistory().recentTests).toEqual([entry]);
+      expect(getAccountHistory().personalBests["time|30|english"]?.wpm).toBe(
+        114,
+      );
+      expect(getNimiSyncMeta()).toMatchObject({
+        status: "unsynced",
+        testCount: 1,
+        pbCount: 1,
+      });
+      expect(drawer.getByRole("status")).toHaveTextContent(/restore skipped/i);
+    });
+
+    it.each(["loaded", "empty"])(
+      "ignores a late %s result after signing out and back into the same account",
+      async (outcome) => {
+        const snapshot = getAccountHistory();
+        const { drawer, finish } = await startRestore();
+        purgeAuthenticatedHistoryCache();
+        activateAccountHistoryBucket(viewKey);
+        await finish(outcome === "loaded" ? snapshot : null);
+
+        expect(getAccountHistory().savedDrills).toHaveLength(0);
+        expect(getNimiSyncMeta().status).toBe("idle");
+        expect(isAccountHistoryHydrated(viewKey)).toBe(false);
+        expect(drawer.queryByRole("status")).toBeNull();
+      },
+    );
+
+    it("restores a PC snapshot when nothing changed after the click", async () => {
+      const { drawer, finish } = await startRestore();
+      const snapshot = createEmptyHistory();
+      await finish(snapshot);
+
+      expect(getAccountHistory()).toEqual(snapshot);
+      expect(getNimiSyncMeta().status).toBe("synced");
+      expect(isAccountHistoryHydrated(viewKey)).toBe(true);
+      expect(drawer.getByRole("status")).toHaveTextContent("Restored 0 PBs");
+    });
+
+    it("confirms a missing PC record without clearing local history", async () => {
+      const { drawer, finish } = await startRestore();
+      await finish(null);
+
+      expect(getAccountHistory().savedDrills).toHaveLength(1);
+      expect(getNimiSyncMeta().status).toBe("unsynced");
+      expect(isAccountHistoryHydrated(viewKey)).toBe(true);
+      expect(drawer.getByRole("status")).toHaveTextContent(
+        "No saved Monkeytype history",
+      );
+    });
   });
 
   it("ignores mid-flight revocation during explicit Restore when initialViewKey is null without mutating guest state", async () => {

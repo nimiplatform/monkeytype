@@ -340,6 +340,8 @@ export function NimiCoachDrawer(): JSXElement {
     setSyncBusy(true);
     setSyncNotice(null);
     const initialViewKey = getActiveAccountViewKey();
+    const initialSessionGeneration = getAccountSessionGeneration();
+    const initialRevision = getAccountHistoryRevision();
     const result = await loadHistoryFromNimiPc({
       silent: false,
       ...(initialViewKey !== null ? { expectedViewKey: initialViewKey } : {}),
@@ -349,7 +351,8 @@ export function NimiCoachDrawer(): JSXElement {
     const currentViewKey = getActiveAccountViewKey();
     if (
       currentViewKey === null ||
-      (initialViewKey !== null && currentViewKey !== initialViewKey)
+      currentViewKey !== initialViewKey ||
+      getAccountSessionGeneration() !== initialSessionGeneration
     ) {
       return;
     }
@@ -367,6 +370,14 @@ export function NimiCoachDrawer(): JSXElement {
     }
     if (result.status === "failed") {
       setSyncNotice({ kind: "error", text: result.message });
+      return;
+    }
+
+    if (getAccountHistoryRevision() !== initialRevision) {
+      setSyncNotice({
+        kind: "info",
+        text: "Restore skipped because your history changed while loading from Nimi PC.",
+      });
       return;
     }
 
