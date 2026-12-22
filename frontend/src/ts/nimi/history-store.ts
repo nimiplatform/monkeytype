@@ -280,6 +280,36 @@ const [syncMeta, setSyncMeta] = createSignal<NimiSyncMeta>({
   storageKind: null,
 });
 
+let accountHistoryRevision = 0;
+let accountSessionGeneration = 0;
+const deletedAccountDrillIds = new Set<string>();
+
+export function getAccountHistoryRevision(): number {
+  return accountHistoryRevision;
+}
+
+export function getAccountSessionGeneration(): number {
+  return accountSessionGeneration;
+}
+
+export function filterDeletedAccountDrills(
+  history: NimiMonkeytypeHistoryV1,
+): NimiMonkeytypeHistoryV1 {
+  if (deletedAccountDrillIds.size === 0 || history.savedDrills.length === 0) {
+    return history;
+  }
+  const savedDrills = history.savedDrills.filter(
+    (drill) => !deletedAccountDrillIds.has(drill.id),
+  );
+  if (savedDrills.length === history.savedDrills.length) {
+    return history;
+  }
+  return {
+    ...history,
+    savedDrills,
+  };
+}
+
 export function getActiveAccountViewKey(): string | null {
   return activeAccountViewKey();
 }
@@ -332,6 +362,9 @@ export function activateAccountHistoryBucket(viewKey: string): void {
   if (activeAccountViewKey() === viewKey) {
     return;
   }
+  deletedAccountDrillIds.clear();
+  accountHistoryRevision += 1;
+  accountSessionGeneration += 1;
   setActiveAccountViewKey(viewKey);
   setHydratedAccountViewKey(null);
   setAccountHistorySignal(createEmptyHistory());
@@ -366,6 +399,10 @@ export function hydrateAccountHistoryFromRemote(
   ) {
     return false;
   }
+  if (meta.status !== "unsynced") {
+    deletedAccountDrillIds.clear();
+  }
+  accountHistoryRevision += 1;
   setHydratedAccountViewKey(activeKey);
   setAccountHistorySignal(history);
   setSyncMeta({
@@ -385,6 +422,9 @@ export function hydrateAccountHistoryFromRemote(
  * account switch, or `nimi:revoked`, restoring the isolated guest bucket.
  */
 export function purgeAuthenticatedHistoryCache(): void {
+  deletedAccountDrillIds.clear();
+  accountHistoryRevision += 1;
+  accountSessionGeneration += 1;
   setActiveAccountViewKey(null);
   setHydratedAccountViewKey(null);
   setAccountHistorySignal(createEmptyHistory());
@@ -406,6 +446,7 @@ function updateActiveHistory(
 ): NimiMonkeytypeHistoryV1 {
   if (activeAccountViewKey() !== null) {
     const next = updater(accountHistory());
+    accountHistoryRevision += 1;
     setAccountHistorySignal(next);
     setSyncMeta((prev) => ({
       ...prev,
@@ -518,6 +559,9 @@ export function saveAiDrillToHistory(input: {
 }
 
 export function deleteSavedDrillFromHistory(drillId: string): void {
+  if (activeAccountViewKey() !== null && drillId.length > 0) {
+    deletedAccountDrillIds.add(drillId);
+  }
   updateActiveHistory((prev) => ({
     ...prev,
     updatedAt: new Date().toISOString(),
@@ -527,6 +571,9 @@ export function deleteSavedDrillFromHistory(drillId: string): void {
 
 /** Reset helper for unit tests. */
 export function resetHistoryStoreForTest(): void {
+  accountHistoryRevision = 0;
+  accountSessionGeneration = 0;
+  deletedAccountDrillIds.clear();
   setActiveAccountViewKey(null);
   setHydratedAccountViewKey(null);
   setAccountHistorySignal(createEmptyHistory());

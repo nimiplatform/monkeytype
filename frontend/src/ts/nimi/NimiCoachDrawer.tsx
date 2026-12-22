@@ -21,6 +21,8 @@ import {
 } from "./coach-state";
 import {
   deleteSavedDrillFromHistory,
+  getAccountHistoryRevision,
+  getAccountSessionGeneration,
   getActiveAccountViewKey,
   getActiveHistory,
   getNimiSyncMeta,
@@ -273,6 +275,7 @@ export function NimiCoachDrawer(): JSXElement {
     setSyncBusy(true);
     setSyncNotice(null);
     const initialViewKey = getActiveAccountViewKey();
+    const initialSessionGeneration = getAccountSessionGeneration();
     const active = getActiveHistory();
     const result = await saveHistoryToNimiPc(active);
     setSyncBusy(false);
@@ -280,7 +283,8 @@ export function NimiCoachDrawer(): JSXElement {
     const currentViewKey = getActiveAccountViewKey();
     if (
       currentViewKey === null ||
-      (initialViewKey !== null && currentViewKey !== initialViewKey)
+      currentViewKey !== initialViewKey ||
+      getAccountSessionGeneration() !== initialSessionGeneration
     ) {
       return;
     }
@@ -299,6 +303,24 @@ export function NimiCoachDrawer(): JSXElement {
     }
 
     const savedHistory = result.history;
+    if (getAccountHistoryRevision() !== result.savedRevision) {
+      const liveHistory = getActiveHistory();
+      setNimiSyncMeta({
+        status: "unsynced",
+        lastSyncedAt: result.updatedAt,
+        testCount: liveHistory.recentTests.length,
+        pbCount: Object.keys(liveHistory.personalBests).length,
+        drillCount: liveHistory.savedDrills.length,
+        sizeBytes: result.sizeBytes,
+        storageKind: result.storageKind,
+      });
+      setSyncNotice({
+        kind: "info",
+        text: "Saved snapshot to Nimi PC, but newer local changes are not yet saved.",
+      });
+      return;
+    }
+
     setNimiSyncMeta({
       status: "synced",
       lastSyncedAt: result.updatedAt,

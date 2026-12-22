@@ -4,7 +4,10 @@ import type {
 } from "@nimiplatform/app-shell";
 import { isNimiStorageNotFoundError } from "@nimiplatform/sdk/app";
 import {
+  filterDeletedAccountDrills,
   getAccountHistory,
+  getAccountHistoryRevision,
+  getAccountSessionGeneration,
   getActiveAccountViewKey,
   hydrateAccountHistoryFromRemote,
   isAccountHistoryHydrated,
@@ -42,6 +45,7 @@ export type NimiHistorySaveResult =
       readonly sizeBytes: number;
       readonly storageKind: "json" | "asset";
       readonly history: NimiMonkeytypeHistoryV1;
+      readonly savedRevision: number;
     }
   | {
       readonly status: "connection-required";
@@ -156,6 +160,12 @@ export async function saveHistoryToNimiPc(
   history: NimiMonkeytypeHistoryV1,
 ): Promise<NimiHistorySaveResult> {
   const initialActiveViewKey = getActiveAccountViewKey();
+  const initialSessionGeneration = getAccountSessionGeneration();
+  const initialRevision = getAccountHistoryRevision();
+  const hasSessionChanged = (): boolean =>
+    getAccountSessionGeneration() !== initialSessionGeneration ||
+    getActiveAccountViewKey() !== initialActiveViewKey;
+
   const guard = await guardNimiRuntime({
     feature: "Save Typing History to Nimi PC",
     action: "storage",
@@ -175,9 +185,10 @@ export async function saveHistoryToNimiPc(
   const scopeViewKey = resolveCanonicalScopeViewKey(guard.scope);
 
   if (
-    initialActiveViewKey !== null &&
-    ((scopeViewKey !== null && scopeViewKey !== initialActiveViewKey) ||
-      getActiveAccountViewKey() !== initialActiveViewKey)
+    hasSessionChanged() ||
+    (initialActiveViewKey !== null &&
+      scopeViewKey !== null &&
+      scopeViewKey !== initialActiveViewKey)
   ) {
     return {
       status: "failed",
@@ -185,17 +196,21 @@ export async function saveHistoryToNimiPc(
     };
   }
 
-  let historyToSave = history;
+  const isActiveAccountSave = initialActiveViewKey !== null;
+
+  let historyToSave =
+    isActiveAccountSave && getAccountHistoryRevision() !== initialRevision
+      ? getAccountHistory()
+      : history;
+  let savedRevision = isActiveAccountSave
+    ? getAccountHistoryRevision()
+    : initialRevision;
 
   // Guard against silently clobbering existing remote history when initial
   // hydration for this account has not completed yet.
   if (!isAccountHistoryHydrated(scopeViewKey)) {
     const remote = await readHistoryFromStorage(storage);
-    if (
-      guard.scope.signal?.aborted ||
-      (initialActiveViewKey !== null &&
-        getActiveAccountViewKey() !== initialActiveViewKey)
-    ) {
+    if (guard.scope.signal?.aborted || hasSessionChanged()) {
       return {
         status: "failed",
         message: "Active Nimi session changed before remote history could be verified.",
@@ -212,37 +227,46 @@ export async function saveHistoryToNimiPc(
     }
 
     if (remote.status === "loaded") {
-      const currentAccount =
-        scopeViewKey !== null && getActiveAccountViewKey() === scopeViewKey
-          ? getAccountHistory()
-          : null;
-      const localBase =
-        currentAccount !== null && !isHistoryEmpty(currentAccount)
-          ? mergeHistoryDocuments(history, currentAccount)
-          : history;
-      historyToSave = isHistoryEmpty(localBase)
-        ? remote.history
-        : mergeHistoryDocuments(localBase, remote.history);
+      if (isActiveAccountSave) {
+        // Use the latest live account store rather than the stale pre-save
+        // snapshot, and filter out locally deleted drill IDs so deletions
+        // made while reading remote are never resurrected.
+        const currentAccount = getAccountHistory();
+        if (isAccountHistoryHydrated(scopeViewKey)) {
+          historyToSave = currentAccount;
+        } else {
+          const filteredRemote = filterDeletedAccountDrills(remote.history);
+          historyToSave = isHistoryEmpty(currentAccount)
+            ? filteredRemote
+            : mergeHistoryDocuments(currentAccount, filteredRemote);
 
-      if (scopeViewKey !== null && getActiveAccountViewKey() === scopeViewKey) {
-        hydrateAccountHistoryFromRemote(historyToSave, {
-          expectedViewKey: scopeViewKey,
-          lastSyncedAt: remote.history.updatedAt,
-          sizeBytes: remote.sizeBytes,
-          storageKind: remote.storageKind,
-          status: "unsynced",
-        });
+          if (scopeViewKey !== null && getActiveAccountViewKey() === scopeViewKey) {
+            hydrateAccountHistoryFromRemote(historyToSave, {
+              expectedViewKey: scopeViewKey,
+              lastSyncedAt: remote.history.updatedAt,
+              sizeBytes: remote.sizeBytes,
+              storageKind: remote.storageKind,
+              status: "unsynced",
+            });
+          }
+        }
+        savedRevision = getAccountHistoryRevision();
+      } else {
+        // Direct call with no active account bucket (getActiveAccountViewKey() === null).
+        historyToSave = isHistoryEmpty(history)
+          ? remote.history
+          : mergeHistoryDocuments(history, remote.history);
       }
-    } else if (scopeViewKey !== null) {
-      markAccountHistoryHydrated(scopeViewKey);
+    } else if (isActiveAccountSave) {
+      if (scopeViewKey !== null) {
+        markAccountHistoryHydrated(scopeViewKey);
+      }
+      historyToSave = getAccountHistory();
+      savedRevision = getAccountHistoryRevision();
     }
   }
 
-  if (
-    guard.scope.signal?.aborted ||
-    (initialActiveViewKey !== null &&
-      getActiveAccountViewKey() !== initialActiveViewKey)
-  ) {
+  if (guard.scope.signal?.aborted || hasSessionChanged()) {
     return {
       status: "failed",
       message: "Active Nimi session changed before save completed.",
@@ -259,12 +283,19 @@ export async function saveHistoryToNimiPc(
 
     if (encoded.byteLength <= JSON_DOC_MAX_SAFE_BYTES) {
       const writeRes = await storage.writeJson(NIMI_HISTORY_JSON_PATH, payload);
+      if (guard.scope.signal?.aborted || hasSessionChanged()) {
+        return {
+          status: "failed",
+          message: "Active Nimi session changed before save completed.",
+        };
+      }
       return {
         status: "saved",
         updatedAt,
         sizeBytes: writeRes.sizeBytes || encoded.byteLength,
         storageKind: "json",
         history: payload,
+        savedRevision,
       };
     }
 
@@ -274,6 +305,12 @@ export async function saveHistoryToNimiPc(
       mediaType: "application/json",
       overwrite: true,
     });
+    if (guard.scope.signal?.aborted || hasSessionChanged()) {
+      return {
+        status: "failed",
+        message: "Active Nimi session changed before save completed.",
+      };
+    }
     const pointer: HistoryAssetPointerV1 = {
       format: "monkeytype.nimi-history-pointer/v1",
       updatedAt,
@@ -281,12 +318,19 @@ export async function saveHistoryToNimiPc(
       sizeBytes: assetRes.sizeBytes || encoded.byteLength,
     };
     await storage.writeJson(NIMI_HISTORY_JSON_PATH, pointer);
+    if (guard.scope.signal?.aborted || hasSessionChanged()) {
+      return {
+        status: "failed",
+        message: "Active Nimi session changed before save completed.",
+      };
+    }
     return {
       status: "saved",
       updatedAt,
       sizeBytes: pointer.sizeBytes,
       storageKind: "asset",
       history: payload,
+      savedRevision,
     };
   } catch (error) {
     if (isNimiConnectionRequiredResult(error)) {

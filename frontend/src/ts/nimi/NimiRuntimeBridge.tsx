@@ -2,6 +2,7 @@ import { JSXElement, onCleanup, onMount } from "solid-js";
 import { setNimiSession } from "./coach-state";
 import {
   activateAccountHistoryBucket,
+  filterDeletedAccountDrills,
   getAccountHistory,
   getActiveAccountViewKey,
   hydrateAccountHistoryFromRemote,
@@ -87,16 +88,21 @@ export function NimiRuntimeBridge(): JSXElement {
 
           if (result.status === "loaded") {
             const currentAccount = getAccountHistory();
+            const remoteHistory = filterDeletedAccountDrills(result.history);
+            const hasLocalDeletions =
+              remoteHistory.savedDrills.length !==
+              result.history.savedDrills.length;
             if (isHistoryEmpty(currentAccount)) {
-              hydrateAccountHistoryFromRemote(result.history, {
+              hydrateAccountHistoryFromRemote(remoteHistory, {
                 expectedViewKey: viewKey,
                 lastSyncedAt: result.history.updatedAt,
                 sizeBytes: result.sizeBytes,
                 storageKind: result.storageKind,
+                status: hasLocalDeletions ? "unsynced" : "synced",
               });
             } else {
               hydrateAccountHistoryFromRemote(
-                mergeHistoryDocuments(currentAccount, result.history),
+                mergeHistoryDocuments(currentAccount, remoteHistory),
                 {
                   expectedViewKey: viewKey,
                   lastSyncedAt: result.history.updatedAt,

@@ -13,6 +13,8 @@ import {
   setLastGeneratedDrill,
 } from "../../src/ts/nimi/coach-state";
 import {
+  activateAccountHistoryBucket,
+  createEmptyHistory,
   deleteSavedDrillFromHistory,
   getAccountHistory,
   getActiveAccountViewKey,
@@ -22,6 +24,8 @@ import {
   GUEST_HISTORY_STORAGE_KEY,
   hydrateAccountHistoryFromRemote,
   isAccountHistoryHydrated,
+  markAccountHistoryHydrated,
+  purgeAuthenticatedHistoryCache,
   recordLocalCompletedTest,
   resetHistoryStoreForTest,
   saveAiDrillToHistory,
@@ -30,6 +34,7 @@ import { loadPassageIntoCustomMode } from "../../src/ts/nimi/practice-loader";
 import { NimiCoachDrawer } from "../../src/ts/nimi/NimiCoachDrawer";
 import { NimiRuntimeBridge } from "../../src/ts/nimi/NimiRuntimeBridge";
 import { setRequireRuntimeOverride } from "../../src/ts/nimi/runtime";
+import { saveHistoryToNimiPc } from "../../src/ts/nimi/storage-sync";
 
 describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
   beforeEach(() => {
@@ -1548,5 +1553,370 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
     expect(applied).toBe(false);
     expect(getAccountHistory().recentTests).toHaveLength(0);
     expect(getNimiSyncMeta().status).toBe("guest-local");
+  });
+
+  it("keeps deleted drill removed and leaves syncMeta unsynced when a drill is deleted during an in-flight hydrated save", async () => {
+    activateAccountHistoryBucket("acct-hydrated-race");
+    markAccountHistoryHydrated("acct-hydrated-race");
+
+    const keepDrill = saveAiDrillToHistory({
+      title: "Keep Drill",
+      source: "topic",
+      topicLabel: "keep",
+      coachingTips: [],
+      passage: "keep typing steady clean words daily",
+      words: ["keep", "typing", "steady", "clean", "words", "daily"],
+    });
+    const deleteDrill = saveAiDrillToHistory({
+      title: "Delete Mid-Save Drill",
+      source: "topic",
+      topicLabel: "delete",
+      coachingTips: [],
+      passage: "remove this drill while save runs",
+      words: ["remove", "this", "drill", "while", "save", "runs"],
+    });
+
+    let resolveWrite!: (value: { relativePath: string; sizeBytes: number }) => void;
+    const writePromise = new Promise<{ relativePath: string; sizeBytes: number }>(
+      (resolve) => {
+        resolveWrite = resolve;
+      },
+    );
+    const writeJson = vi.fn(async () => writePromise);
+
+    setRequireRuntimeOverride(async () => ({
+      ok: true,
+      scope: {
+        viewKey: "acct-hydrated-race",
+        signal: new AbortController().signal,
+        client: { storage: { writeJson } },
+      } as unknown as import("@nimiplatform/app-shell").NimiAppScope,
+    }));
+
+    openCoachDrawer("sync");
+    const { container, getByLabelText, getByTestId } = render(() => (
+      <NimiCoachDrawer />
+    ));
+
+    fireEvent.click(getByTestId("nimi-sync-save-btn"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(writeJson).toHaveBeenCalledTimes(1);
+
+    // Delete a drill while storage.writeJson is still in flight
+    fireEvent.click(getByLabelText(`Delete ${deleteDrill.title}`));
+    expect(getAccountHistory().savedDrills.map((d) => d.id)).toEqual([
+      keepDrill.id,
+    ]);
+
+    resolveWrite({ relativePath: "monkeytype/v1/history.json", sizeBytes: 512 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Drill stays deleted and syncMeta MUST remain unsynced with live counts
+    expect(getAccountHistory().savedDrills.map((d) => d.id)).toEqual([
+      keepDrill.id,
+    ]);
+    expect(getNimiSyncMeta().status).toBe("unsynced");
+    expect(getNimiSyncMeta().drillCount).toBe(1);
+    expect(getNimiSyncMeta().lastSyncedAt).not.toBeNull();
+    expect(container.querySelector("[role='status']")?.textContent).toContain(
+      "Saved snapshot to Nimi PC, but newer local changes are not yet saved.",
+    );
+  });
+
+  it("never resurrects a drill deleted during unhydrated save remote read (even when present on remote) and keeps syncMeta unsynced if edited during write", async () => {
+    activateAccountHistoryBucket("acct-unhydrated-race");
+    expect(isAccountHistoryHydrated("acct-unhydrated-race")).toBe(false);
+
+    const sharedDrill = saveAiDrillToHistory({
+      title: "Shared Deleted Drill",
+      source: "weakness",
+      topicLabel: "weakness",
+      coachingTips: ["Focus on accuracy."],
+      passage: "alpha beta gamma delta epsilon zeta",
+      words: ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"],
+    });
+
+    let resolveRead!: (value: unknown) => void;
+    const readPromise = new Promise((resolve) => {
+      resolveRead = resolve;
+    });
+    let resolveWrite!: (value: { relativePath: string; sizeBytes: number }) => void;
+    const writePromise = new Promise<{ relativePath: string; sizeBytes: number }>(
+      (resolve) => {
+        resolveWrite = resolve;
+      },
+    );
+
+    const readJson = vi.fn(async (_path: string) => readPromise);
+    const writeJson = vi.fn(
+      async (_path: string, _value: unknown) => writePromise,
+    );
+
+    setRequireRuntimeOverride(async () => ({
+      ok: true,
+      scope: {
+        viewKey: "acct-unhydrated-race",
+        signal: new AbortController().signal,
+        client: { storage: { readJson, writeJson } },
+      } as unknown as import("@nimiplatform/app-shell").NimiAppScope,
+    }));
+
+    openCoachDrawer("sync");
+    const { container, getByLabelText, getByTestId } = render(() => (
+      <NimiCoachDrawer />
+    ));
+
+    fireEvent.click(getByTestId("nimi-sync-save-btn"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(readJson).toHaveBeenCalledTimes(1);
+    expect(writeJson).not.toHaveBeenCalled();
+
+    // Delete the drill while the unhydrated remote read is in flight
+    fireEvent.click(getByLabelText(`Delete ${sharedDrill.title}`));
+    expect(getAccountHistory().savedDrills).toHaveLength(0);
+
+    // Remote storage returns BOTH the deleted drill and another remote drill
+    resolveRead({
+      relativePath: "monkeytype/v1/history.json",
+      sizeBytes: 384,
+      value: {
+        format: "monkeytype.nimi-history/v1",
+        schemaVersion: 1,
+        updatedAt: "2026-12-20T00:00:00.000Z",
+        personalBests: {},
+        recentTests: [],
+        savedDrills: [
+          { ...sharedDrill },
+          {
+            id: "remote-keep-drill-1",
+            title: "Remote Keep Drill",
+            source: "topic",
+            topicLabel: "remote",
+            coachingTips: [],
+            passage: "steady fingers rhythm accuracy precision flow",
+            words: ["steady", "fingers", "rhythm", "accuracy", "precision", "flow"],
+            createdAt: "2026-12-19T00:00:00.000Z",
+          },
+        ],
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Neither live store nor written payload may resurrect sharedDrill
+    expect(writeJson).toHaveBeenCalledTimes(1);
+    const writtenDoc = writeJson.mock.calls[0]?.[1] as {
+      savedDrills: { id: string; title: string }[];
+    };
+    expect(writtenDoc.savedDrills.map((d) => d.id)).toEqual([
+      "remote-keep-drill-1",
+    ]);
+    expect(getAccountHistory().savedDrills.map((d) => d.id)).toEqual([
+      "remote-keep-drill-1",
+    ]);
+
+    // Complete a new typing test while storage.writeJson is still in flight
+    recordLocalCompletedTest({
+      wpm: 124,
+      rawWpm: 128,
+      acc: 99,
+      consistency: 91,
+      mode: "time",
+      mode2: "30",
+      language: "english",
+      testDuration: 30,
+      timestamp: 1_700_000_099_000,
+    });
+
+    resolveWrite({ relativePath: "monkeytype/v1/history.json", sizeBytes: 420 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Live store keeps the new test without resurrecting sharedDrill, and syncMeta stays unsynced
+    expect(getAccountHistory().savedDrills.map((d) => d.id)).toEqual([
+      "remote-keep-drill-1",
+    ]);
+    expect(getAccountHistory().recentTests).toHaveLength(1);
+    expect(getNimiSyncMeta().status).toBe("unsynced");
+    expect(getNimiSyncMeta().testCount).toBe(1);
+    expect(getNimiSyncMeta().drillCount).toBe(1);
+    expect(container.querySelector("[role='status']")?.textContent).toContain(
+      "Saved snapshot to Nimi PC, but newer local changes are not yet saved.",
+    );
+  });
+
+  it("fails closed without writing or leaking guest history when an account activates during guardNimiRuntime", async () => {
+    recordLocalCompletedTest({
+      wpm: 96,
+      rawWpm: 100,
+      acc: 97,
+      consistency: 86,
+      mode: "time",
+      mode2: "30",
+      language: "english",
+      testDuration: 30,
+    });
+    saveAiDrillToHistory({
+      title: "Guest Private Drill",
+      source: "topic",
+      topicLabel: "guest",
+      coachingTips: [],
+      passage: "guest local drill stays isolated always",
+      words: ["guest", "local", "drill", "stays", "isolated", "always"],
+    });
+    expect(getActiveAccountViewKey()).toBeNull();
+
+    const readJson = vi.fn();
+    const writeJson = vi.fn();
+    setRequireRuntimeOverride(async () => {
+      // Simulate <nimi-shell> / NimiRuntimeBridge activating an account mid-guard
+      activateAccountHistoryBucket("acct-bootstrap-1");
+      return {
+        ok: true,
+        scope: {
+          viewKey: "acct-bootstrap-1",
+          signal: new AbortController().signal,
+          client: { storage: { readJson, writeJson } },
+        } as unknown as import("@nimiplatform/app-shell").NimiAppScope,
+      };
+    });
+
+    openCoachDrawer("sync");
+    const { container, getByTestId } = render(() => <NimiCoachDrawer />);
+
+    fireEvent.click(getByTestId("nimi-sync-save-btn"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(readJson).not.toHaveBeenCalled();
+    expect(writeJson).not.toHaveBeenCalled();
+    expect(getActiveAccountViewKey()).toBe("acct-bootstrap-1");
+    expect(getAccountHistory().recentTests).toHaveLength(0);
+    expect(getAccountHistory().savedDrills).toHaveLength(0);
+    expect(getGuestHistory().recentTests).toHaveLength(1);
+    expect(getGuestHistory().savedDrills).toHaveLength(1);
+    expect(getNimiSyncMeta().status).toBe("idle");
+    expect(container.querySelector("[role='status']")).toBeNull();
+
+    // Direct call from null -> activated account also fails closed
+    purgeAuthenticatedHistoryCache();
+    const directRes = await saveHistoryToNimiPc(getActiveHistory());
+    expect(directRes.status).toBe("failed");
+    expect(writeJson).not.toHaveBeenCalled();
+  });
+
+  it("ignores stale save completion after ABA sign-out and re-sign-in on the same viewKey during writeJson without clobbering session 2 synced state", async () => {
+    activateAccountHistoryBucket("acct-aba");
+    markAccountHistoryHydrated("acct-aba");
+    saveAiDrillToHistory({
+      title: "Session 1 Stale Drill",
+      source: "topic",
+      topicLabel: "stale",
+      coachingTips: [],
+      passage: "stale session one drill content words",
+      words: ["stale", "session", "one", "drill", "content", "words"],
+    });
+
+    let resolveWrite!: (value: { relativePath: string; sizeBytes: number }) => void;
+    const writePromise = new Promise<{ relativePath: string; sizeBytes: number }>(
+      (resolve) => {
+        resolveWrite = resolve;
+      },
+    );
+    const writeJson = vi.fn(
+      async (_path: string, _value: unknown) => writePromise,
+    );
+
+    setRequireRuntimeOverride(async () => ({
+      ok: true,
+      scope: {
+        viewKey: "acct-aba",
+        signal: new AbortController().signal,
+        client: { storage: { writeJson } },
+      } as unknown as import("@nimiplatform/app-shell").NimiAppScope,
+    }));
+
+    openCoachDrawer("sync");
+    const { container, getByTestId } = render(() => <NimiCoachDrawer />);
+
+    fireEvent.click(getByTestId("nimi-sync-save-btn"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(writeJson).toHaveBeenCalledTimes(1);
+
+    // ABA during in-flight writeJson: sign out -> re-sign in to the SAME viewKey -> hydrate cleanly
+    purgeAuthenticatedHistoryCache();
+    activateAccountHistoryBucket("acct-aba");
+    const session2History = {
+      ...createEmptyHistory("2026-12-22T00:00:00.000Z"),
+      savedDrills: [
+        {
+          id: "session-2-drill",
+          title: "Session 2 Clean Drill",
+          source: "weakness" as const,
+          topicLabel: "clean",
+          coachingTips: [],
+          passage: "fresh session two clean synced drill",
+          words: ["fresh", "session", "two", "clean", "synced", "drill"],
+          createdAt: "2026-12-22T00:00:00.000Z",
+        },
+      ],
+    };
+    hydrateAccountHistoryFromRemote(session2History, {
+      expectedViewKey: "acct-aba",
+      lastSyncedAt: "2026-12-22T00:00:00.000Z",
+      sizeBytes: 256,
+      storageKind: "json",
+      status: "synced",
+    });
+
+    // Session 1's writeJson resolves late -> MUST NOT overwrite session 2's clean synced state
+    resolveWrite({ relativePath: "monkeytype/v1/history.json", sizeBytes: 999 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(getActiveAccountViewKey()).toBe("acct-aba");
+    expect(getAccountHistory().savedDrills.map((d) => d.title)).toEqual([
+      "Session 2 Clean Drill",
+    ]);
+    expect(getNimiSyncMeta()).toMatchObject({
+      status: "synced",
+      lastSyncedAt: "2026-12-22T00:00:00.000Z",
+      sizeBytes: 256,
+      drillCount: 1,
+    });
+    expect(container.querySelector("[role='status']")).toBeNull();
+
+    // Direct saveHistoryToNimiPc also returns failed when scope aborts or ABA occurs during writeJson
+    const ac = new AbortController();
+    let resolveDirectWrite!: (value: {
+      relativePath: string;
+      sizeBytes: number;
+    }) => void;
+    const directWritePromise = new Promise<{
+      relativePath: string;
+      sizeBytes: number;
+    }>((resolve) => {
+      resolveDirectWrite = resolve;
+    });
+    setRequireRuntimeOverride(async () => ({
+      ok: true,
+      scope: {
+        viewKey: "acct-aba",
+        signal: ac.signal,
+        client: {
+          storage: {
+            writeJson: vi.fn(
+              async (_path: string, _value: unknown) => directWritePromise,
+            ),
+          },
+        },
+      } as unknown as import("@nimiplatform/app-shell").NimiAppScope,
+    }));
+
+    const pendingSave = saveHistoryToNimiPc(getActiveHistory());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    ac.abort();
+    resolveDirectWrite({
+      relativePath: "monkeytype/v1/history.json",
+      sizeBytes: 300,
+    });
+    const directRes = await pendingSave;
+    expect(directRes.status).toBe("failed");
   });
 });
