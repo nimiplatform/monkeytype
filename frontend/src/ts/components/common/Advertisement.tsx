@@ -2,6 +2,7 @@ import { Ads } from "@monkeytype/schemas/configs";
 import { JSXElement, onCleanup, Show } from "solid-js";
 
 import { getConfig } from "../../config/store";
+import { isNimiRuntimeBuild } from "../../nimi/asset-url";
 import { isTestPageHidingAds } from "../../states/ads";
 import { isFocusMode } from "../../states/test";
 import { cn } from "../../utils/cn";
@@ -68,9 +69,10 @@ export function Advertisement(props: {
   vertical?: boolean;
 }): JSXElement {
   const isVisible = () =>
-    Array.isArray(props.visible)
+    !isNimiRuntimeBuild() &&
+    (Array.isArray(props.visible)
       ? props.visible.includes(getConfig.ads)
-      : props.visible === getConfig.ads;
+      : props.visible === getConfig.ads);
 
   const slotClass = (size: AdSize): string =>
     cn(adSlotClass(size), {

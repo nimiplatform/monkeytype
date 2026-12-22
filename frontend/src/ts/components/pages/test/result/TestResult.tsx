@@ -3,13 +3,13 @@ import { format } from "date-fns/format";
 import { JSXElement, Match, onMount, Show, Switch } from "solid-js";
 
 import { isAuthenticated } from "../../../../auth/state";
+import { getConfig } from "../../../../config/store";
+import { useRefWithUtils } from "../../../../hooks/useRefWithUtils";
 import { isNimiRuntimeBuild } from "../../../../nimi/asset-url";
 import {
   lastTestIsLocalPb,
   openCoachDrawer,
 } from "../../../../nimi/coach-state";
-import { getConfig } from "../../../../config/store";
-import { useRefWithUtils } from "../../../../hooks/useRefWithUtils";
 import { getUserData } from "../../../../queries/user";
 import { getAdBlock, getCookieBlocker } from "../../../../states/ads";
 import { getIsScreenshotting } from "../../../../states/core";
@@ -137,7 +137,7 @@ function LoginPrompt(): JSXElement {
       }
     >
       <Show when={!getIsScreenshotting()}>
-        <div class="mb-4 text-center text-sub text-xs">
+        <div class="mb-4 text-center text-xs text-sub">
           <Show when={lastTestIsLocalPb()}>
             <span class="mr-2 font-semibold text-main">New Local PB!</span>
           </Show>
@@ -213,7 +213,10 @@ function ResultAds(): JSXElement {
   return (
     <div
       class={cn("full-width mt-4", {
-        hidden: getIsScreenshotting() || getConfig.ads === "off",
+        hidden:
+          isNimiRuntimeBuild() ||
+          getIsScreenshotting() ||
+          getConfig.ads === "off",
       })}
     >
       <div

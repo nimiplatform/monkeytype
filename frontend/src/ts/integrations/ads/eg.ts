@@ -1,5 +1,8 @@
 /* oxlint-disable no-unsafe-member-access */
+import { isNimiRuntimeBuild } from "../../nimi/asset-url";
+
 export function initEgAds(): void {
+  if (isNimiRuntimeBuild()) return;
   document.head.insertAdjacentHTML(
     "beforeend",
     `<script>
@@ -19,6 +22,7 @@ export function initEgAds(): void {
 }
 
 export function renderEgResultAds(widerThanBreakpoint: boolean): void {
+  if (isNimiRuntimeBuild()) return;
   if (widerThanBreakpoint) {
     //@ts-expect-error 3rd party ad code
     // oxlint-disable-next-line no-unsafe-call
@@ -41,6 +45,7 @@ export function renderEgResultAds(widerThanBreakpoint: boolean): void {
 }
 
 export function reinstateEgAds(): boolean {
+  if (isNimiRuntimeBuild()) return false;
   try {
     //@ts-expect-error 3rd party ad code
     // oxlint-disable-next-line no-unsafe-call

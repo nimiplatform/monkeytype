@@ -110,9 +110,7 @@ export function resolveCanonicalScopeViewKey(
   if (!scope) return null;
   const snapshot = getNimiShell()?.snapshot;
   if (snapshot?.revoked) return null;
-  return snapshot?.view?.scope === scope
-    ? snapshot.view.viewKey
-    : scope.viewKey;
+  return snapshot?.view?.scope === scope ? snapshot.view.viewKey : null;
 }
 
 export function readPassiveShellState(

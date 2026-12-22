@@ -4,6 +4,14 @@ import type {
   NimiShellSlotState,
 } from "@nimiplatform/app-shell";
 import { isNimiStorageNotFoundError } from "@nimiplatform/sdk/app";
+import {
+  destroyResultAds,
+  reinstateAds,
+  renderResultAds,
+  showConsentPopup,
+} from "../../src/ts/integrations/ads";
+import { initEgAds, reinstateEgAds } from "../../src/ts/integrations/ads/eg";
+import { initPwAds, reinstatePwAds } from "../../src/ts/integrations/ads/pw";
 import { isNimiRuntimeBuild } from "../../src/ts/nimi/asset-url";
 import {
   isNimiCoachOpen,
@@ -652,5 +660,46 @@ describe("Nimi passive startup, keyboard guard, and scope lifecycle", () => {
     expect(cleared).toEqual([]);
 
     stop();
+  });
+
+  it("completely disables third-party Playwire/Intergient/EG ad scripts and tracker globals in Nimi runtime builds", async () => {
+    const shellEl = document.createElement("nimi-shell");
+    const qsSpy = vi
+      .spyOn(document, "querySelector")
+      .mockImplementation((selector: string) =>
+        selector === "nimi-shell" ? shellEl : null,
+      );
+
+    const win = window as unknown as Record<string, unknown>;
+    delete win["ramp"];
+    delete win["gtag"];
+    delete win["_pwGA4PageviewId"];
+    const headScriptsBefore = document.head.querySelectorAll("script").length;
+    const bodyScriptsBefore = document.body.querySelectorAll("script").length;
+
+    initPwAds();
+    initEgAds();
+    await Promise.resolve(reinstatePwAds());
+    expect(reinstateEgAds()).toBe(false);
+    expect(await reinstateAds()).toBe(false);
+    await renderResultAds();
+    showConsentPopup();
+    destroyResultAds();
+
+    expect(document.head.querySelectorAll("script").length).toBe(
+      headScriptsBefore,
+    );
+    expect(document.body.querySelectorAll("script").length).toBe(
+      bodyScriptsBefore,
+    );
+    expect(win["ramp"]).toBeUndefined();
+    expect(win["gtag"]).toBeUndefined();
+    expect(win["_pwGA4PageviewId"]).toBeUndefined();
+    const trackerKeys = Object.keys(localStorage).filter(
+      (k) => k.startsWith("PageOS_") || k.startsWith("pw_"),
+    );
+    expect(trackerKeys).toEqual([]);
+
+    qsSpy.mockRestore();
   });
 });

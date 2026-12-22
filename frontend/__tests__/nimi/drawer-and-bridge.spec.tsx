@@ -6,6 +6,8 @@ vi.mock("../../src/ts/nimi/practice-loader", () => ({
   loadPassageIntoCustomMode: vi.fn(async () => true),
 }));
 
+import type { NimiAppScope } from "@nimiplatform/app-shell";
+
 import type { NimiMonkeytypeHistoryV1 } from "../../src/ts/nimi/types";
 
 import {
@@ -42,6 +44,53 @@ import { loadPassageIntoCustomMode } from "../../src/ts/nimi/practice-loader";
 import { setRequireRuntimeOverride } from "../../src/ts/nimi/runtime";
 import { saveHistoryToNimiPc } from "../../src/ts/nimi/storage-sync";
 
+const activeShellCleanups: (() => void)[] = [];
+
+function mountTestShellForScope(
+  viewKey: string,
+  scope: NimiAppScope,
+): () => void {
+  const shell = document.createElement("nimi-shell") as HTMLElement & {
+    ready: boolean;
+    scope: NimiAppScope | null;
+    snapshot: unknown;
+    getSlotState: (slotId: string) => null;
+  };
+  Object.defineProperties(shell, {
+    ready: { get: () => true, configurable: true },
+    scope: { get: () => scope, configurable: true },
+    snapshot: {
+      get: () => ({
+        revoked: false,
+        view: { viewKey, scope },
+        identity: {
+          status: "signed-in",
+          viewKey: "identity-1",
+          user: { displayName: "Typist" },
+        },
+        runtime: { status: "connected", scope },
+      }),
+      configurable: true,
+    },
+    getSlotState: { value: () => null, configurable: true },
+  });
+  const qsSpy = vi
+    .spyOn(document, "querySelector")
+    .mockImplementation((selector: string) =>
+      selector === "nimi-shell" ? shell : null,
+    );
+  document.body.appendChild(shell);
+  let cleaned = false;
+  const restore = (): void => {
+    if (cleaned) return;
+    cleaned = true;
+    qsSpy.mockRestore();
+    shell.remove();
+  };
+  activeShellCleanups.push(restore);
+  return restore;
+}
+
 describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
   beforeEach(() => {
     localStorage.removeItem(GUEST_HISTORY_STORAGE_KEY);
@@ -53,6 +102,9 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
   });
 
   afterEach(() => {
+    while (activeShellCleanups.length > 0) {
+      activeShellCleanups.pop()?.();
+    }
     cleanup();
     closeCoachDrawer();
     setLastGeneratedDrill(null);
@@ -243,13 +295,26 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
   });
 
   it("merges in-flight passive Nimi PC hydration without clobbering scores completed during hydration", async () => {
+    let resolveRemoteRead!: (value: unknown) => void;
+    const remoteReadPromise = new Promise((resolve) => {
+      resolveRemoteRead = resolve;
+    });
+
     const shell = document.createElement("nimi-shell") as HTMLElement & {
       ready: boolean;
-      scope: { viewKey: string } | null;
+      scope: NimiAppScope | null;
       snapshot: unknown;
       getSlotState: (slotId: string) => null;
     };
-    const currentScope = { viewKey: "acct-bridge-merge" };
+    const currentScope = {
+      viewKey: "acct-bridge-merge",
+      signal: new AbortController().signal,
+      client: {
+        storage: {
+          readJson: vi.fn(async () => remoteReadPromise),
+        },
+      },
+    } as unknown as NimiAppScope;
     Object.defineProperties(shell, {
       ready: { get: () => true, configurable: true },
       scope: { get: () => currentScope, configurable: true },
@@ -275,22 +340,9 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
       );
     document.body.appendChild(shell);
 
-    let resolveRemoteRead!: (value: unknown) => void;
-    const remoteReadPromise = new Promise((resolve) => {
-      resolveRemoteRead = resolve;
-    });
-
     setRequireRuntimeOverride(async () => ({
       ok: true,
-      scope: {
-        viewKey: currentScope.viewKey,
-        signal: new AbortController().signal,
-        client: {
-          storage: {
-            readJson: vi.fn(async () => remoteReadPromise),
-          },
-        },
-      } as unknown as import("@nimiplatform/app-shell").NimiAppScope,
+      scope: currentScope,
     }));
 
     render(() => <NimiRuntimeBridge />);
@@ -383,13 +435,22 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
   });
 
   it("retries passive hydration after connection-required and failed loads on the same viewKey and merges remote + local drills without data loss", async () => {
+    const readJson = vi.fn();
+    const makeRetryScope = (): NimiAppScope =>
+      ({
+        viewKey: "acct-retry-1",
+        signal: new AbortController().signal,
+        client: {
+          storage: { readJson },
+        },
+      }) as unknown as NimiAppScope;
     const shell = document.createElement("nimi-shell") as HTMLElement & {
       ready: boolean;
-      scope: { viewKey: string } | null;
+      scope: NimiAppScope | null;
       snapshot: unknown;
       getSlotState: (slotId: string) => null;
     };
-    let currentScope: { viewKey: string } | null = { viewKey: "acct-retry-1" };
+    let currentScope: NimiAppScope | null = makeRetryScope();
     Object.defineProperties(shell, {
       ready: { get: () => true, configurable: true },
       scope: { get: () => currentScope, configurable: true },
@@ -417,11 +478,10 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
       );
     document.body.appendChild(shell);
 
-    const readJson = vi.fn();
     let runtimeCall = 0;
     setRequireRuntimeOverride(async () => {
       runtimeCall += 1;
-      if (runtimeCall === 1) {
+      if (runtimeCall === 1 || !currentScope) {
         return {
           ok: false,
           reason: "connecting",
@@ -431,13 +491,7 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
       }
       return {
         ok: true,
-        scope: {
-          viewKey: "acct-retry-1",
-          signal: new AbortController().signal,
-          client: {
-            storage: { readJson },
-          },
-        } as unknown as import("@nimiplatform/app-shell").NimiAppScope,
+        scope: currentScope,
       };
     });
 
@@ -480,7 +534,7 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
         },
       }),
     );
-    currentScope = { viewKey: "acct-retry-1" };
+    currentScope = makeRetryScope();
     shell.dispatchEvent(
       new CustomEvent("nimi:scope-change", {
         detail: {
@@ -559,7 +613,7 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
         },
       }),
     );
-    currentScope = { viewKey: "acct-retry-1" };
+    currentScope = makeRetryScope();
     shell.dispatchEvent(
       new CustomEvent("nimi:scope-change", {
         detail: {
@@ -588,11 +642,11 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
   it("hydrates when attach observes view.viewKey before runtime connects and runtime later connects via nimi:state-change", async () => {
     const shell = document.createElement("nimi-shell") as HTMLElement & {
       ready: boolean;
-      scope: { viewKey: string } | null;
+      scope: NimiAppScope | null;
       snapshot: unknown;
       getSlotState: (slotId: string) => null;
     };
-    let currentScope: { viewKey: string } | null = null;
+    let currentScope: NimiAppScope | null = null;
     let runtimeStatus: "connecting" | "connected" = "connecting";
     Object.defineProperties(shell, {
       ready: { get: () => true, configurable: true },
@@ -646,14 +700,17 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
       },
     }));
 
-    setRequireRuntimeOverride(async () => ({
-      ok: true,
-      scope: {
-        viewKey: "acct-early-attach",
-        signal: new AbortController().signal,
-        client: { storage: { readJson } },
-      } as unknown as import("@nimiplatform/app-shell").NimiAppScope,
-    }));
+    setRequireRuntimeOverride(async () => {
+      if (!currentScope) {
+        return {
+          ok: false,
+          reason: "disconnected",
+          reasonCode: NIMI_CONNECTION_REQUIRED_REASON_CODE,
+          prompted: false,
+        };
+      }
+      return { ok: true, scope: currentScope };
+    });
 
     render(() => <NimiRuntimeBridge />);
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -677,7 +734,11 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
     });
 
     // Runtime connects via nimi:state-change on the SAME viewKey
-    currentScope = { viewKey: "acct-early-attach" };
+    currentScope = {
+      viewKey: "acct-early-attach",
+      signal: new AbortController().signal,
+      client: { storage: { readJson } },
+    } as unknown as NimiAppScope;
     runtimeStatus = "connected";
     shell.dispatchEvent(new CustomEvent("nimi:state-change"));
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -689,13 +750,30 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
   });
 
   it("marks viewKey hydrated when first load returns not-found, skips redundant reload on reconnect, and saves cleanly", async () => {
+    const readJson = vi.fn(async () => {
+      const err = new Error("not-found") as Error & { code: string };
+      err.name = "BridgeError";
+      err.code = "not-found";
+      throw err;
+    });
+    const writeJson = vi.fn(async (_path: string, value: unknown) => ({
+      relativePath: "monkeytype/v1/history.json",
+      sizeBytes: new TextEncoder().encode(JSON.stringify(value)).byteLength,
+    }));
+    const makeEmptyScope = (): NimiAppScope =>
+      ({
+        viewKey: "acct-empty-1",
+        signal: new AbortController().signal,
+        client: { storage: { readJson, writeJson } },
+      }) as unknown as NimiAppScope;
+
     const shell = document.createElement("nimi-shell") as HTMLElement & {
       ready: boolean;
-      scope: { viewKey: string } | null;
+      scope: NimiAppScope | null;
       snapshot: unknown;
       getSlotState: (slotId: string) => null;
     };
-    let currentScope: { viewKey: string } | null = { viewKey: "acct-empty-1" };
+    let currentScope: NimiAppScope | null = makeEmptyScope();
     Object.defineProperties(shell, {
       ready: { get: () => true, configurable: true },
       scope: { get: () => currentScope, configurable: true },
@@ -723,25 +801,17 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
       );
     document.body.appendChild(shell);
 
-    const readJson = vi.fn(async () => {
-      const err = new Error("not-found") as Error & { code: string };
-      err.name = "BridgeError";
-      err.code = "not-found";
-      throw err;
+    setRequireRuntimeOverride(async () => {
+      if (!currentScope) {
+        return {
+          ok: false,
+          reason: "disconnected",
+          reasonCode: NIMI_CONNECTION_REQUIRED_REASON_CODE,
+          prompted: false,
+        };
+      }
+      return { ok: true, scope: currentScope };
     });
-    const writeJson = vi.fn(async (_path: string, value: unknown) => ({
-      relativePath: "monkeytype/v1/history.json",
-      sizeBytes: new TextEncoder().encode(JSON.stringify(value)).byteLength,
-    }));
-
-    setRequireRuntimeOverride(async () => ({
-      ok: true,
-      scope: {
-        viewKey: "acct-empty-1",
-        signal: new AbortController().signal,
-        client: { storage: { readJson, writeJson } },
-      } as unknown as import("@nimiplatform/app-shell").NimiAppScope,
-    }));
 
     render(() => <NimiRuntimeBridge />);
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -761,7 +831,7 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
         },
       }),
     );
-    currentScope = { viewKey: "acct-empty-1" };
+    currentScope = makeEmptyScope();
     shell.dispatchEvent(
       new CustomEvent("nimi:scope-change", {
         detail: {
@@ -798,13 +868,34 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
   });
 
   it("clears hydrated state and cancels in-flight hydration on account switch, sign-out, and revocation so stale loads cannot leak", async () => {
+    let resolveAcctARead!: (value: unknown) => void;
+    const acctAReadPromise = new Promise((resolve) => {
+      resolveAcctARead = resolve;
+    });
+    let resolveAcctBRead!: (value: unknown) => void;
+    const acctBReadPromise = new Promise((resolve) => {
+      resolveAcctBRead = resolve;
+    });
+    const readJsonAcctA = vi.fn(async () => acctAReadPromise);
+    const readJsonAcctB = vi.fn(async () => acctBReadPromise);
+    const makeAcctScope = (vk: "acct-A" | "acct-B"): NimiAppScope =>
+      ({
+        viewKey: vk,
+        signal: new AbortController().signal,
+        client: {
+          storage: {
+            readJson: vk === "acct-A" ? readJsonAcctA : readJsonAcctB,
+          },
+        },
+      }) as unknown as NimiAppScope;
+
     const shell = document.createElement("nimi-shell") as HTMLElement & {
       ready: boolean;
-      scope: { viewKey: string } | null;
+      scope: NimiAppScope | null;
       snapshot: unknown;
       getSlotState: (slotId: string) => null;
     };
-    let currentScope: { viewKey: string } | null = { viewKey: "acct-A" };
+    let currentScope: NimiAppScope | null = makeAcctScope("acct-A");
     Object.defineProperties(shell, {
       ready: { get: () => true, configurable: true },
       scope: { get: () => currentScope, configurable: true },
@@ -836,31 +927,16 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
       );
     document.body.appendChild(shell);
 
-    let resolveAcctARead!: (value: unknown) => void;
-    const acctAReadPromise = new Promise((resolve) => {
-      resolveAcctARead = resolve;
-    });
-    let resolveAcctBRead!: (value: unknown) => void;
-    const acctBReadPromise = new Promise((resolve) => {
-      resolveAcctBRead = resolve;
-    });
-    const readJsonAcctA = vi.fn(async () => acctAReadPromise);
-    const readJsonAcctB = vi.fn(async () => acctBReadPromise);
-
     setRequireRuntimeOverride(async () => {
-      const vk = currentScope?.viewKey ?? "";
-      return {
-        ok: true,
-        scope: {
-          viewKey: vk,
-          signal: new AbortController().signal,
-          client: {
-            storage: {
-              readJson: vk === "acct-A" ? readJsonAcctA : readJsonAcctB,
-            },
-          },
-        } as unknown as import("@nimiplatform/app-shell").NimiAppScope,
-      };
+      if (!currentScope) {
+        return {
+          ok: false,
+          reason: "disconnected",
+          reasonCode: NIMI_CONNECTION_REQUIRED_REASON_CODE,
+          prompted: false,
+        };
+      }
+      return { ok: true, scope: currentScope };
     });
 
     render(() => <NimiRuntimeBridge />);
@@ -868,7 +944,7 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
     expect(readJsonAcctA).toHaveBeenCalledTimes(1);
 
     // Switch account acct-A -> acct-B while acct-A load is still in flight
-    currentScope = { viewKey: "acct-B" };
+    currentScope = makeAcctScope("acct-B");
     shell.dispatchEvent(
       new CustomEvent("nimi:scope-change", {
         detail: {
@@ -965,7 +1041,7 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
         savedDrills: [],
       },
     });
-    currentScope = { viewKey: "acct-B" };
+    currentScope = makeAcctScope("acct-B");
     shell.dispatchEvent(
       new CustomEvent("nimi:scope-change", {
         detail: {
@@ -996,38 +1072,6 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
   });
 
   it("merges remote history during explicit Save to Nimi PC in NimiCoachDrawer when initial hydration had not succeeded", async () => {
-    const shell = document.createElement("nimi-shell") as HTMLElement & {
-      ready: boolean;
-      scope: { viewKey: string } | null;
-      snapshot: unknown;
-      getSlotState: (slotId: string) => null;
-    };
-    const currentScope = { viewKey: "acct-drawer-save" };
-    Object.defineProperties(shell, {
-      ready: { get: () => true, configurable: true },
-      scope: { get: () => currentScope, configurable: true },
-      snapshot: {
-        get: () => ({
-          identity: {
-            status: "signed-in",
-            viewKey: "acct-drawer-save",
-            user: { displayName: "Typist" },
-          },
-          runtime: { status: "connected" },
-          revoked: false,
-          view: { viewKey: "acct-drawer-save", scope: currentScope },
-        }),
-        configurable: true,
-      },
-      getSlotState: { value: () => null, configurable: true },
-    });
-    const qsSpy = vi
-      .spyOn(document, "querySelector")
-      .mockImplementation((selector: string) =>
-        selector === "nimi-shell" ? shell : null,
-      );
-    document.body.appendChild(shell);
-
     const readJson = vi
       .fn()
       .mockRejectedValueOnce(new Error("initial cold read failed"))
@@ -1073,13 +1117,45 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
       sizeBytes: new TextEncoder().encode(JSON.stringify(value)).byteLength,
     }));
 
+    const shell = document.createElement("nimi-shell") as HTMLElement & {
+      ready: boolean;
+      scope: NimiAppScope | null;
+      snapshot: unknown;
+      getSlotState: (slotId: string) => null;
+    };
+    const currentScope = {
+      viewKey: "acct-drawer-save",
+      signal: new AbortController().signal,
+      client: { storage: { readJson, writeJson } },
+    } as unknown as NimiAppScope;
+    Object.defineProperties(shell, {
+      ready: { get: () => true, configurable: true },
+      scope: { get: () => currentScope, configurable: true },
+      snapshot: {
+        get: () => ({
+          identity: {
+            status: "signed-in",
+            viewKey: "acct-drawer-save",
+            user: { displayName: "Typist" },
+          },
+          runtime: { status: "connected" },
+          revoked: false,
+          view: { viewKey: "acct-drawer-save", scope: currentScope },
+        }),
+        configurable: true,
+      },
+      getSlotState: { value: () => null, configurable: true },
+    });
+    const qsSpy = vi
+      .spyOn(document, "querySelector")
+      .mockImplementation((selector: string) =>
+        selector === "nimi-shell" ? shell : null,
+      );
+    document.body.appendChild(shell);
+
     setRequireRuntimeOverride(async () => ({
       ok: true,
-      scope: {
-        viewKey: "acct-drawer-save",
-        signal: new AbortController().signal,
-        client: { storage: { readJson, writeJson } },
-      } as unknown as import("@nimiplatform/app-shell").NimiAppScope,
+      scope: currentScope,
     }));
 
     render(() => <NimiRuntimeBridge />);
@@ -1120,42 +1196,6 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
   });
 
   it("cancels an in-flight hydration on transient disconnect so reconnect immediately retries and ignores stale resolution", async () => {
-    const shell = document.createElement("nimi-shell") as HTMLElement & {
-      ready: boolean;
-      scope: { viewKey: string } | null;
-      snapshot: unknown;
-      getSlotState: (slotId: string) => null;
-    };
-    let currentScope: { viewKey: string } | null = {
-      viewKey: "acct-inflight-1",
-    };
-    Object.defineProperties(shell, {
-      ready: { get: () => true, configurable: true },
-      scope: { get: () => currentScope, configurable: true },
-      snapshot: {
-        get: () => ({
-          identity: {
-            status: "signed-in",
-            viewKey: "acct-inflight-1",
-            user: { displayName: "Typist" },
-          },
-          runtime: currentScope
-            ? { status: "connected" }
-            : { status: "disconnected" },
-          revoked: false,
-          view: { viewKey: "acct-inflight-1", scope: currentScope },
-        }),
-        configurable: true,
-      },
-      getSlotState: { value: () => null, configurable: true },
-    });
-    const qsSpy = vi
-      .spyOn(document, "querySelector")
-      .mockImplementation((selector: string) =>
-        selector === "nimi-shell" ? shell : null,
-      );
-    document.body.appendChild(shell);
-
     let resolveFirstRead!: (value: unknown) => void;
     const firstReadPromise = new Promise((resolve) => {
       resolveFirstRead = resolve;
@@ -1189,15 +1229,58 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
           savedDrills: [],
         },
       });
-
-    setRequireRuntimeOverride(async () => ({
-      ok: true,
-      scope: {
+    const makeInflightScope = (): NimiAppScope =>
+      ({
         viewKey: "acct-inflight-1",
         signal: new AbortController().signal,
         client: { storage: { readJson } },
-      } as unknown as import("@nimiplatform/app-shell").NimiAppScope,
-    }));
+      }) as unknown as NimiAppScope;
+
+    const shell = document.createElement("nimi-shell") as HTMLElement & {
+      ready: boolean;
+      scope: NimiAppScope | null;
+      snapshot: unknown;
+      getSlotState: (slotId: string) => null;
+    };
+    let currentScope: NimiAppScope | null = makeInflightScope();
+    Object.defineProperties(shell, {
+      ready: { get: () => true, configurable: true },
+      scope: { get: () => currentScope, configurable: true },
+      snapshot: {
+        get: () => ({
+          identity: {
+            status: "signed-in",
+            viewKey: "acct-inflight-1",
+            user: { displayName: "Typist" },
+          },
+          runtime: currentScope
+            ? { status: "connected" }
+            : { status: "disconnected" },
+          revoked: false,
+          view: { viewKey: "acct-inflight-1", scope: currentScope },
+        }),
+        configurable: true,
+      },
+      getSlotState: { value: () => null, configurable: true },
+    });
+    const qsSpy = vi
+      .spyOn(document, "querySelector")
+      .mockImplementation((selector: string) =>
+        selector === "nimi-shell" ? shell : null,
+      );
+    document.body.appendChild(shell);
+
+    setRequireRuntimeOverride(async () => {
+      if (!currentScope) {
+        return {
+          ok: false,
+          reason: "disconnected",
+          reasonCode: NIMI_CONNECTION_REQUIRED_REASON_CODE,
+          prompted: false,
+        };
+      }
+      return { ok: true, scope: currentScope };
+    });
 
     render(() => <NimiRuntimeBridge />);
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1218,7 +1301,7 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
     );
 
     // Reconnect on the SAME viewKey BEFORE Load #1 settles -> must start Load #2 immediately
-    currentScope = { viewKey: "acct-inflight-1" };
+    currentScope = makeInflightScope();
     shell.dispatchEvent(
       new CustomEvent("nimi:scope-change", {
         detail: {
@@ -1543,21 +1626,23 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
       const started = Promise.withResolvers<undefined>();
       const remote = Promise.withResolvers<NimiMonkeytypeHistoryV1 | null>();
       const writeJson = vi.fn(async () => ({ sizeBytes: 128 }));
+      const restoreScope = {
+        viewKey: "connection-restore-1",
+        signal: new AbortController().signal,
+        client: {
+          storage: {
+            readJson: async () => {
+              started.resolve(undefined);
+              return { value: await remote.promise, sizeBytes: 256 };
+            },
+            writeJson,
+          },
+        },
+      } as unknown as NimiAppScope;
+      mountTestShellForScope(viewKey, restoreScope);
       setRequireRuntimeOverride(async () => ({
         ok: true,
-        scope: {
-          viewKey,
-          signal: new AbortController().signal,
-          client: {
-            storage: {
-              readJson: async () => {
-                started.resolve(undefined);
-                return { value: await remote.promise, sizeBytes: 256 };
-              },
-              writeJson,
-            },
-          },
-        } as unknown as import("@nimiplatform/app-shell").NimiAppScope,
+        scope: restoreScope,
       }));
       openCoachDrawer("sync");
       const drawer = render(() => <NimiCoachDrawer />);
@@ -1689,17 +1774,19 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
       resolveRead = resolve;
     });
 
+    const revokedScope = {
+      viewKey: "connection-revoked",
+      signal: ac.signal,
+      client: {
+        storage: {
+          readJson: vi.fn(async () => readPromise),
+        },
+      },
+    } as unknown as NimiAppScope;
+    mountTestShellForScope("web-revoked-1", revokedScope);
     setRequireRuntimeOverride(async () => ({
       ok: true,
-      scope: {
-        viewKey: "connection-revoked",
-        signal: ac.signal,
-        client: {
-          storage: {
-            readJson: vi.fn(async () => readPromise),
-          },
-        },
-      } as unknown as import("@nimiplatform/app-shell").NimiAppScope,
+      scope: revokedScope,
     }));
 
     openCoachDrawer("sync");
@@ -1789,13 +1876,15 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
     });
     const writeJson = vi.fn(async () => writePromise);
 
+    const hydratedRaceScope = {
+      viewKey: "connection-hydrated-race",
+      signal: new AbortController().signal,
+      client: { storage: { writeJson } },
+    } as unknown as NimiAppScope;
+    mountTestShellForScope("acct-hydrated-race", hydratedRaceScope);
     setRequireRuntimeOverride(async () => ({
       ok: true,
-      scope: {
-        viewKey: "acct-hydrated-race",
-        signal: new AbortController().signal,
-        client: { storage: { writeJson } },
-      } as unknown as import("@nimiplatform/app-shell").NimiAppScope,
+      scope: hydratedRaceScope,
     }));
 
     openCoachDrawer("sync");
@@ -1864,13 +1953,15 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
       async (_path: string, _value: unknown) => writePromise,
     );
 
+    const unhydratedRaceScope = {
+      viewKey: "connection-unhydrated-race",
+      signal: new AbortController().signal,
+      client: { storage: { readJson, writeJson } },
+    } as unknown as NimiAppScope;
+    mountTestShellForScope("acct-unhydrated-race", unhydratedRaceScope);
     setRequireRuntimeOverride(async () => ({
       ok: true,
-      scope: {
-        viewKey: "acct-unhydrated-race",
-        signal: new AbortController().signal,
-        client: { storage: { readJson, writeJson } },
-      } as unknown as import("@nimiplatform/app-shell").NimiAppScope,
+      scope: unhydratedRaceScope,
     }));
 
     openCoachDrawer("sync");
@@ -1988,16 +2079,18 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
 
     const readJson = vi.fn();
     const writeJson = vi.fn();
+    const bootstrapScope = {
+      viewKey: "connection-bootstrap-1",
+      signal: new AbortController().signal,
+      client: { storage: { readJson, writeJson } },
+    } as unknown as NimiAppScope;
+    mountTestShellForScope("acct-bootstrap-1", bootstrapScope);
     setRequireRuntimeOverride(async () => {
       // Simulate <nimi-shell> / NimiRuntimeBridge activating an account mid-guard
       activateAccountHistoryBucket("acct-bootstrap-1");
       return {
         ok: true,
-        scope: {
-          viewKey: "acct-bootstrap-1",
-          signal: new AbortController().signal,
-          client: { storage: { readJson, writeJson } },
-        } as unknown as import("@nimiplatform/app-shell").NimiAppScope,
+        scope: bootstrapScope,
       };
     });
 
@@ -2050,13 +2143,15 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
       async (_path: string, _value: unknown) => writePromise,
     );
 
+    const abaScope1 = {
+      viewKey: "connection-aba-1",
+      signal: new AbortController().signal,
+      client: { storage: { writeJson } },
+    } as unknown as NimiAppScope;
+    const restoreAba1 = mountTestShellForScope("acct-aba", abaScope1);
     setRequireRuntimeOverride(async () => ({
       ok: true,
-      scope: {
-        viewKey: "acct-aba",
-        signal: new AbortController().signal,
-        client: { storage: { writeJson } },
-      } as unknown as import("@nimiplatform/app-shell").NimiAppScope,
+      scope: abaScope1,
     }));
 
     openCoachDrawer("sync");
@@ -2123,19 +2218,22 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
     }>((resolve) => {
       resolveDirectWrite = resolve;
     });
+    restoreAba1();
+    const abaScope2 = {
+      viewKey: "connection-aba-2",
+      signal: ac.signal,
+      client: {
+        storage: {
+          writeJson: vi.fn(
+            async (_path: string, _value: unknown) => directWritePromise,
+          ),
+        },
+      },
+    } as unknown as NimiAppScope;
+    mountTestShellForScope("acct-aba", abaScope2);
     setRequireRuntimeOverride(async () => ({
       ok: true,
-      scope: {
-        viewKey: "acct-aba",
-        signal: ac.signal,
-        client: {
-          storage: {
-            writeJson: vi.fn(
-              async (_path: string, _value: unknown) => directWritePromise,
-            ),
-          },
-        },
-      } as unknown as import("@nimiplatform/app-shell").NimiAppScope,
+      scope: abaScope2,
     }));
 
     const pendingSave = saveHistoryToNimiPc(getActiveHistory());

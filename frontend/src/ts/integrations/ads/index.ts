@@ -15,6 +15,7 @@ import {
   renderPwResultAds,
 } from "./pw";
 import { adSlotMediaQueries } from "../../components/common/Advertisement";
+import { isNimiRuntimeBuild } from "../../nimi/asset-url";
 import { isTestActive } from "../../test/engine/state";
 import { isDevEnvironment } from "../../utils/env";
 import {
@@ -29,6 +30,10 @@ let initialised = false;
 
 // dev: the slots show as empty placeholders, no third party ad scripts load
 const noAdScripts = isDevEnvironment();
+
+function areAdScriptsDisabled(): boolean {
+  return noAdScripts || isNimiRuntimeBuild();
+}
 
 // export let choice: "eg" | "pw" = Math.random() < 0.5 ? "eg" : "pw";
 const choice: "eg" | "pw" = "pw";
@@ -45,6 +50,7 @@ const choice: "eg" | "pw" = "pw";
 // }
 
 function initAds(): void {
+  if (areAdScriptsDisabled()) return;
   if (choice === "eg") {
     initEgAds();
   } else {
@@ -74,6 +80,7 @@ async function _refreshVisible(): Promise<void> {
 }
 
 export async function checkAdblock(): Promise<void> {
+  if (areAdScriptsDisabled()) return;
   return new Promise((resolve) => {
     if (choice === "eg") {
       if (getAdBlock() === undefined) {
@@ -91,6 +98,7 @@ export async function checkAdblock(): Promise<void> {
 }
 
 export async function checkCookieblocker(): Promise<void> {
+  if (areAdScriptsDisabled()) return;
   return new Promise((resolve) => {
     if (getCookieBlocker() === undefined) {
       if (choice === "pw") {
@@ -118,7 +126,7 @@ export async function checkCookieblocker(): Promise<void> {
 }
 
 export async function reinstateAds(): Promise<boolean> {
-  if (getConfig.ads === "off" || noAdScripts) return false;
+  if (getConfig.ads === "off" || areAdScriptsDisabled()) return false;
   if (!initialised) {
     initAds();
     return true;
@@ -135,7 +143,7 @@ export async function reinstateAds(): Promise<boolean> {
 }
 
 export async function renderResultAds(): Promise<void> {
-  if (getConfig.ads === "off" || noAdScripts) return;
+  if (getConfig.ads === "off" || areAdScriptsDisabled()) return;
   if (!initialised) {
     initAds();
   }
@@ -153,7 +161,7 @@ export async function renderResultAds(): Promise<void> {
 }
 
 export function showConsentPopup(): void {
-  if (noAdScripts) return;
+  if (areAdScriptsDisabled()) return;
   if (choice === "eg") {
     //@ts-expect-error 3rd party ad code, doesnt have types
     // oxlint-disable-next-line no-unsafe-call
@@ -168,6 +176,7 @@ export function showConsentPopup(): void {
 }
 
 export function destroyResultAds(): void {
+  if (areAdScriptsDisabled()) return;
   if (choice === "pw") {
     destroyAllPwAds();
   }
@@ -177,7 +186,7 @@ export function destroyResultAds(): void {
 
 // a slot shown or hidden at a breakpoint: PW only fills the visible slots
 const onSlotBreakpoint = debounce(500, () => {
-  if (getConfig.ads === "off" || !initialised) return;
+  if (getConfig.ads === "off" || areAdScriptsDisabled() || !initialised) return;
   void reinstatePwAds();
 });
 for (const query of adSlotMediaQueries) {

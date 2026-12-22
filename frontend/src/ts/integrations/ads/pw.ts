@@ -5,6 +5,7 @@
 
 import { getAdSlotWrapper } from "../../components/common/Advertisement";
 import { getConfig } from "../../config/store";
+import { isNimiRuntimeBuild } from "../../nimi/asset-url";
 import { isTestPageHidingAds } from "../../states/ads";
 
 // Step 1: Create the Ramp Object, NOTE: selector id needed for tagged units only
@@ -122,6 +123,7 @@ const selloutUnits = [
 let rampReady = false;
 
 export function initPwAds(): void {
+  if (isNimiRuntimeBuild()) return;
   // Set Values with your PubID and Website ID
   const pubId = "1024888";
   const websiteId = "74058";
@@ -204,6 +206,7 @@ function getUnits(): unknown {
 //        )
 
 export async function reinstatePwAds(): boolean {
+  if (isNimiRuntimeBuild()) return;
   if (!rampReady) return;
   if (isTestPageHidingAds()) {
     ramp.destroyUnits("all");
@@ -221,11 +224,13 @@ export async function refreshVisiblePwAds(): Promise<void> {
 }
 
 export function destroyAllPwAds(): void {
+  if (isNimiRuntimeBuild()) return;
   if (!rampReady) return;
   ramp.destroyUnits("all");
 }
 
 export async function renderPwResultAds(): Promise<void> {
+  if (isNimiRuntimeBuild()) return;
   if (!rampReady) return;
   // if (
   //   ramp.getUnits().includes("leaderboard_atf") ||

@@ -26,7 +26,10 @@ import {
   resetHistoryStoreForTest,
   saveAiDrillToHistory,
 } from "../../src/ts/nimi/history-store";
-import { setRequireRuntimeOverride } from "../../src/ts/nimi/runtime";
+import {
+  resolveCanonicalScopeViewKey,
+  setRequireRuntimeOverride,
+} from "../../src/ts/nimi/runtime";
 import {
   loadHistoryFromNimiPc,
   NIMI_HISTORY_ASSET_PATH,
@@ -34,8 +37,90 @@ import {
   saveHistoryToNimiPc,
 } from "../../src/ts/nimi/storage-sync";
 
+const activeShellCleanups: (() => void)[] = [];
+
 // oxlint-disable-next-line typescript/explicit-function-return-type
-function createInMemoryStorageScope() {
+function mountMockNimiShell(options: {
+  readonly scope: NimiAppScope | null;
+  readonly viewKey?: string | null;
+  readonly revoked?: boolean;
+}) {
+  let currentScope = options.scope;
+  let currentViewKey =
+    options.viewKey !== undefined
+      ? options.viewKey
+      : (options.scope?.viewKey ?? null);
+  let isRevoked = options.revoked ?? false;
+
+  const shell = document.createElement("nimi-shell") as HTMLElement & {
+    ready: boolean;
+    scope: NimiAppScope | null;
+    snapshot: unknown;
+    getSlotState: (slotId: string) => null;
+  };
+  Object.defineProperties(shell, {
+    ready: { get: () => true, configurable: true },
+    scope: { get: () => (isRevoked ? null : currentScope), configurable: true },
+    snapshot: {
+      get: () => ({
+        revoked: isRevoked,
+        view:
+          !isRevoked && currentViewKey !== null
+            ? { viewKey: currentViewKey, scope: currentScope }
+            : null,
+        identity:
+          currentViewKey !== null
+            ? { status: "signed-in", viewKey: "identity-1" }
+            : { status: "signed-out" },
+        runtime: {
+          status: isRevoked
+            ? "unavailable"
+            : currentScope
+              ? "connected"
+              : "disconnected",
+        },
+      }),
+      configurable: true,
+    },
+    getSlotState: { value: () => null, configurable: true },
+  });
+  const qsSpy = vi
+    .spyOn(document, "querySelector")
+    .mockImplementation((selector: string) =>
+      selector === "nimi-shell" ? shell : null,
+    );
+  document.body.appendChild(shell);
+
+  let cleaned = false;
+  const restore = (): void => {
+    if (cleaned) return;
+    cleaned = true;
+    qsSpy.mockRestore();
+    shell.remove();
+  };
+  activeShellCleanups.push(restore);
+
+  return {
+    shell,
+    setSnapshot: (next: {
+      readonly scope?: NimiAppScope | null;
+      readonly viewKey?: string | null;
+      readonly revoked?: boolean;
+    }): void => {
+      if ("scope" in next) currentScope = next.scope ?? null;
+      if ("viewKey" in next) currentViewKey = next.viewKey ?? null;
+      if ("revoked" in next) isRevoked = next.revoked ?? false;
+    },
+    restore,
+  };
+}
+
+// oxlint-disable-next-line typescript/explicit-function-return-type
+function createInMemoryStorageScope(options?: {
+  readonly viewKey?: string;
+  readonly scopeViewKey?: string;
+  readonly mountShell?: boolean;
+}) {
   const jsonDocs = new Map<string, unknown>();
   const assets = new Map<string, Uint8Array>();
 
@@ -94,7 +179,7 @@ function createInMemoryStorageScope() {
   });
 
   const scope = {
-    viewKey: "acct-sync-1",
+    viewKey: options?.scopeViewKey ?? "connection-sync-1",
     signal: new AbortController().signal,
     client: {
       storage: {
@@ -107,6 +192,14 @@ function createInMemoryStorageScope() {
       },
     },
   } as unknown as NimiAppScope;
+
+  if (options?.mountShell !== false) {
+    mountMockNimiShell({
+      scope,
+      viewKey: options?.viewKey ?? "acct-sync-1",
+      revoked: false,
+    });
+  }
 
   return {
     scope,
@@ -127,6 +220,9 @@ describe("Nimi PC typing history sync and strict guest/account isolation", () =>
   });
 
   afterEach(() => {
+    while (activeShellCleanups.length > 0) {
+      activeShellCleanups.pop()?.();
+    }
     setRequireRuntimeOverride(null);
     localStorage.removeItem(GUEST_HISTORY_STORAGE_KEY);
     setLastGeneratedDrill(null);
@@ -522,17 +618,23 @@ describe("Nimi PC typing history sync and strict guest/account isolation", () =>
     const readPromise = new Promise((resolve) => {
       resolveRead = resolve;
     });
+    const abortScope = {
+      viewKey: "connection-abort-1",
+      signal: ac.signal,
+      client: {
+        storage: {
+          readJson: vi.fn(async () => readPromise),
+        },
+      },
+    } as unknown as NimiAppScope;
+    mountMockNimiShell({
+      scope: abortScope,
+      viewKey: "web-abort-1",
+      revoked: false,
+    });
     setRequireRuntimeOverride(async () => ({
       ok: true,
-      scope: {
-        viewKey: "connection-abort-1",
-        signal: ac.signal,
-        client: {
-          storage: {
-            readJson: vi.fn(async () => readPromise),
-          },
-        },
-      } as unknown as NimiAppScope,
+      scope: abortScope,
     }));
 
     const loadPromise = loadHistoryFromNimiPc({ silent: true });
@@ -570,7 +672,7 @@ describe("Nimi PC typing history sync and strict guest/account isolation", () =>
   });
 
   it("fails closed on save and load when shell.snapshot.revoked === true without touching storage, and rejects ABA session swap during loadHistoryFromNimiPc", async () => {
-    const mock = createInMemoryStorageScope();
+    const mock = createInMemoryStorageScope({ mountShell: false });
     const shell = document.createElement("nimi-shell") as HTMLElement & {
       ready: boolean;
       scope: NimiAppScope | null;
@@ -645,5 +747,59 @@ describe("Nimi PC typing history sync and strict guest/account isolation", () =>
 
     qsSpy.mockRestore();
     shell.remove();
+  });
+
+  it("never falls back to ephemeral scope.viewKey when snapshot.view is null or superseded, aborting save and load with zero storage I/O", async () => {
+    const staleMock = createInMemoryStorageScope({
+      scopeViewKey: "connection-stale-1",
+      mountShell: false,
+    });
+    const activeMock = createInMemoryStorageScope({
+      scopeViewKey: "connection-active-2",
+      mountShell: false,
+    });
+
+    // 1. No <nimi-shell> mounted -> fail closed (null), never ephemeral scope.viewKey
+    expect(resolveCanonicalScopeViewKey(staleMock.scope)).toBeNull();
+
+    // 2. snapshot.view is superseded (snapshot.view.scope !== staleMock.scope, revoked: false)
+    const mounted = mountMockNimiShell({
+      scope: activeMock.scope,
+      viewKey: "web-1-1",
+      revoked: false,
+    });
+    expect(resolveCanonicalScopeViewKey(activeMock.scope)).toBe("web-1-1");
+    expect(resolveCanonicalScopeViewKey(staleMock.scope)).toBeNull();
+
+    activateAccountHistoryBucket("web-1-1");
+    markAccountHistoryHydrated("web-1-1");
+    setRequireRuntimeOverride(async () => ({
+      ok: true,
+      scope: staleMock.scope,
+    }));
+
+    const supersededSave = await saveHistoryToNimiPc(getActiveHistory());
+    const supersededLoad = await loadHistoryFromNimiPc({
+      silent: true,
+      expectedViewKey: "web-1-1",
+    });
+    expect(supersededSave.status).toBe("failed");
+    expect(supersededLoad.status).toBe("failed");
+    expect(staleMock.readJson).not.toHaveBeenCalled();
+    expect(staleMock.writeJson).not.toHaveBeenCalled();
+    expect(staleMock.assetsWrite).not.toHaveBeenCalled();
+
+    // 3. snapshot.view === null (revoked: false) -> fail closed with zero storage I/O
+    mounted.setSnapshot({ scope: null, viewKey: null, revoked: false });
+    expect(resolveCanonicalScopeViewKey(staleMock.scope)).toBeNull();
+    expect(resolveCanonicalScopeViewKey(activeMock.scope)).toBeNull();
+
+    const nullViewSave = await saveHistoryToNimiPc(getActiveHistory());
+    const nullViewLoad = await loadHistoryFromNimiPc({ silent: true });
+    expect(nullViewSave.status).toBe("failed");
+    expect(nullViewLoad.status).toBe("failed");
+    expect(staleMock.readJson).not.toHaveBeenCalled();
+    expect(staleMock.writeJson).not.toHaveBeenCalled();
+    expect(staleMock.assetsWrite).not.toHaveBeenCalled();
   });
 });
