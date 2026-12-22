@@ -184,17 +184,27 @@ export async function saveHistoryToNimiPc(
   const storage = guard.scope.client.storage;
   const scopeViewKey = resolveCanonicalScopeViewKey(guard.scope);
 
+  if (scopeViewKey === null) {
+    return {
+      status: "failed",
+      message: "Nimi session is revoked or unavailable.",
+    };
+  }
+
   if (
     hasSessionChanged() ||
-    (initialActiveViewKey !== null &&
-      scopeViewKey !== null &&
-      scopeViewKey !== initialActiveViewKey)
+    (initialActiveViewKey !== null && scopeViewKey !== initialActiveViewKey)
   ) {
     return {
       status: "failed",
       message: "Active Nimi account changed before save completed.",
     };
   }
+
+  const isStaleOrRevoked = (): boolean =>
+    (guard.scope.signal?.aborted ?? false) ||
+    resolveCanonicalScopeViewKey(guard.scope) === null ||
+    hasSessionChanged();
 
   const isActiveAccountSave = initialActiveViewKey !== null;
 
@@ -210,10 +220,11 @@ export async function saveHistoryToNimiPc(
   // hydration for this account has not completed yet.
   if (!isAccountHistoryHydrated(scopeViewKey)) {
     const remote = await readHistoryFromStorage(storage);
-    if (guard.scope.signal?.aborted || hasSessionChanged()) {
+    if (isStaleOrRevoked()) {
       return {
         status: "failed",
-        message: "Active Nimi session changed before remote history could be verified.",
+        message:
+          "Active Nimi session changed before remote history could be verified.",
       };
     }
     if (remote.status === "connection-required") {
@@ -240,7 +251,7 @@ export async function saveHistoryToNimiPc(
             ? filteredRemote
             : mergeHistoryDocuments(currentAccount, filteredRemote);
 
-          if (scopeViewKey !== null && getActiveAccountViewKey() === scopeViewKey) {
+          if (getActiveAccountViewKey() === scopeViewKey) {
             hydrateAccountHistoryFromRemote(historyToSave, {
               expectedViewKey: scopeViewKey,
               lastSyncedAt: remote.history.updatedAt,
@@ -258,15 +269,13 @@ export async function saveHistoryToNimiPc(
           : mergeHistoryDocuments(history, remote.history);
       }
     } else if (isActiveAccountSave) {
-      if (scopeViewKey !== null) {
-        markAccountHistoryHydrated(scopeViewKey);
-      }
+      markAccountHistoryHydrated(scopeViewKey);
       historyToSave = getAccountHistory();
       savedRevision = getAccountHistoryRevision();
     }
   }
 
-  if (guard.scope.signal?.aborted || hasSessionChanged()) {
+  if (isStaleOrRevoked()) {
     return {
       status: "failed",
       message: "Active Nimi session changed before save completed.",
@@ -283,7 +292,7 @@ export async function saveHistoryToNimiPc(
 
     if (encoded.byteLength <= JSON_DOC_MAX_SAFE_BYTES) {
       const writeRes = await storage.writeJson(NIMI_HISTORY_JSON_PATH, payload);
-      if (guard.scope.signal?.aborted || hasSessionChanged()) {
+      if (isStaleOrRevoked()) {
         return {
           status: "failed",
           message: "Active Nimi session changed before save completed.",
@@ -305,7 +314,7 @@ export async function saveHistoryToNimiPc(
       mediaType: "application/json",
       overwrite: true,
     });
-    if (guard.scope.signal?.aborted || hasSessionChanged()) {
+    if (isStaleOrRevoked()) {
       return {
         status: "failed",
         message: "Active Nimi session changed before save completed.",
@@ -318,7 +327,7 @@ export async function saveHistoryToNimiPc(
       sizeBytes: assetRes.sizeBytes || encoded.byteLength,
     };
     await storage.writeJson(NIMI_HISTORY_JSON_PATH, pointer);
-    if (guard.scope.signal?.aborted || hasSessionChanged()) {
+    if (isStaleOrRevoked()) {
       return {
         status: "failed",
         message: "Active Nimi session changed before save completed.",
@@ -350,6 +359,12 @@ export async function loadHistoryFromNimiPc(
   } = {},
 ): Promise<NimiHistoryLoadResult> {
   const initialActiveViewKey = getActiveAccountViewKey();
+  const initialSessionGeneration = getAccountSessionGeneration();
+  const hasSessionChanged = (): boolean =>
+    getAccountSessionGeneration() !== initialSessionGeneration ||
+    (initialActiveViewKey !== null &&
+      getActiveAccountViewKey() !== initialActiveViewKey);
+
   const guard = await guardNimiRuntime({
     feature: "Restore Typing History from Nimi PC",
     action: "storage",
@@ -366,9 +381,14 @@ export async function loadHistoryFromNimiPc(
   }
 
   const scopeViewKey = resolveCanonicalScopeViewKey(guard.scope);
+  if (scopeViewKey === null) {
+    return {
+      status: "failed",
+      message: "Nimi session is revoked or unavailable.",
+    };
+  }
   if (
     options.expectedViewKey !== undefined &&
-    scopeViewKey !== null &&
     scopeViewKey !== options.expectedViewKey
   ) {
     return {
@@ -376,10 +396,7 @@ export async function loadHistoryFromNimiPc(
       message: "Active Nimi account changed during history load.",
     };
   }
-  if (
-    initialActiveViewKey !== null &&
-    getActiveAccountViewKey() !== initialActiveViewKey
-  ) {
+  if (hasSessionChanged()) {
     return {
       status: "failed",
       message: "Active Nimi account changed during history load.",
@@ -388,7 +405,10 @@ export async function loadHistoryFromNimiPc(
 
   const result = await readHistoryFromStorage(guard.scope.client.storage);
 
-  if (guard.scope.signal?.aborted) {
+  if (
+    guard.scope.signal?.aborted ||
+    resolveCanonicalScopeViewKey(guard.scope) === null
+  ) {
     return {
       status: "failed",
       message: "Nimi session disconnected during history load.",
@@ -403,10 +423,7 @@ export async function loadHistoryFromNimiPc(
       message: "Active Nimi account changed during history load.",
     };
   }
-  if (
-    initialActiveViewKey !== null &&
-    getActiveAccountViewKey() !== initialActiveViewKey
-  ) {
+  if (hasSessionChanged()) {
     return {
       status: "failed",
       message: "Active Nimi account changed during history load.",

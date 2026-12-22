@@ -1,5 +1,10 @@
 import { JSXElement, onCleanup, onMount } from "solid-js";
-import { setNimiSession } from "./coach-state";
+
+import {
+  setLastTestIsLocalPb,
+  setLastWeaknessSummary,
+  setNimiSession,
+} from "./coach-state";
 import {
   activateAccountHistoryBucket,
   filterDeletedAccountDrills,
@@ -141,9 +146,13 @@ export function NimiRuntimeBridge(): JSXElement {
       onAccountConnected: (viewKey) => {
         startPassiveHydration(viewKey);
       },
-      onScopeCleared: () => {
+      onScopeCleared: (reason) => {
         cancelInFlightHydration();
         purgeAuthenticatedHistoryCache();
+        if (reason === "account-switched" || reason === "revoked") {
+          setLastWeaknessSummary(null);
+          setLastTestIsLocalPb(false);
+        }
       },
     });
 

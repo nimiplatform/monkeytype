@@ -108,7 +108,15 @@ function createInMemoryStorageScope() {
     },
   } as unknown as NimiAppScope;
 
-  return { scope, jsonDocs, assets, readJson, writeJson, assetsWrite, assetsRead };
+  return {
+    scope,
+    jsonDocs,
+    assets,
+    readJson,
+    writeJson,
+    assetsWrite,
+    assetsRead,
+  };
 }
 
 describe("Nimi PC typing history sync and strict guest/account isolation", () => {
@@ -183,7 +191,15 @@ describe("Nimi PC typing history sync and strict guest/account isolation", () =>
       topicLabel: "weakness",
       coachingTips: ["Keep wrist neutral."],
       passage: "jump pump kiln polyphony union minimum opinion",
-      words: ["jump", "pump", "kiln", "polyphony", "union", "minimum", "opinion"],
+      words: [
+        "jump",
+        "pump",
+        "kiln",
+        "polyphony",
+        "union",
+        "minimum",
+        "opinion",
+      ],
     });
 
     const saveRes = await saveHistoryToNimiPc(getActiveHistory());
@@ -203,7 +219,9 @@ describe("Nimi PC typing history sync and strict guest/account isolation", () =>
     if (loadRes.status === "loaded") {
       expect(loadRes.history.personalBests["time|30|english"]?.wpm).toBe(112.5);
       expect(loadRes.history.recentTests).toHaveLength(1);
-      expect(loadRes.history.savedDrills[0]?.title).toBe("Right Hand Precision");
+      expect(loadRes.history.savedDrills[0]?.title).toBe(
+        "Right Hand Precision",
+      );
     }
   });
 
@@ -549,5 +567,83 @@ describe("Nimi PC typing history sync and strict guest/account isolation", () =>
       }),
     ).toBe(false);
     expect(isAccountHistoryHydrated("web-1-1")).toBe(false);
+  });
+
+  it("fails closed on save and load when shell.snapshot.revoked === true without touching storage, and rejects ABA session swap during loadHistoryFromNimiPc", async () => {
+    const mock = createInMemoryStorageScope();
+    const shell = document.createElement("nimi-shell") as HTMLElement & {
+      ready: boolean;
+      scope: NimiAppScope | null;
+      snapshot: unknown;
+      getSlotState: (slotId: string) => null;
+    };
+    let isRevoked = true;
+    Object.defineProperties(shell, {
+      ready: { get: () => true, configurable: true },
+      scope: { get: () => null, configurable: true },
+      snapshot: {
+        get: () => ({
+          revoked: isRevoked,
+          view: isRevoked ? null : { viewKey: "web-1-1", scope: mock.scope },
+          identity: { status: "signed-in", viewKey: "identity-1" },
+          runtime: { status: isRevoked ? "unavailable" : "connected" },
+        }),
+        configurable: true,
+      },
+      getSlotState: { value: () => null, configurable: true },
+    });
+    const qsSpy = vi
+      .spyOn(document, "querySelector")
+      .mockImplementation((selector: string) =>
+        selector === "nimi-shell" ? shell : null,
+      );
+    document.body.appendChild(shell);
+
+    activateAccountHistoryBucket("web-1-1");
+    setRequireRuntimeOverride(async () => ({ ok: true, scope: mock.scope }));
+
+    // 1. Revoked snapshot must fail closed on both save & load with zero storage I/O
+    const revokedSave = await saveHistoryToNimiPc(getActiveHistory());
+    const revokedLoad = await loadHistoryFromNimiPc({
+      silent: true,
+      expectedViewKey: "web-1-1",
+    });
+    expect(revokedSave.status).toBe("failed");
+    expect(revokedLoad.status).toBe("failed");
+    expect(mock.readJson).not.toHaveBeenCalled();
+    expect(mock.writeJson).not.toHaveBeenCalled();
+
+    // 2. Direct loadHistoryFromNimiPc fails closed on ABA sign-out + re-sign-in to same viewKey mid-read
+    isRevoked = false;
+    type ReadJsonResult = {
+      relativePath: string;
+      value: unknown;
+      sizeBytes: number;
+    };
+    let resolveRead!: (value: ReadJsonResult) => void;
+    const readPromise = new Promise<ReadJsonResult>((resolve) => {
+      resolveRead = resolve;
+    });
+    mock.readJson.mockImplementationOnce(async () => readPromise);
+
+    const abaLoadPromise = loadHistoryFromNimiPc({
+      silent: true,
+      expectedViewKey: "web-1-1",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mock.readJson).toHaveBeenCalledTimes(1);
+
+    purgeAuthenticatedHistoryCache();
+    activateAccountHistoryBucket("web-1-1");
+    resolveRead({
+      relativePath: NIMI_HISTORY_JSON_PATH,
+      sizeBytes: 128,
+      value: createEmptyHistory(),
+    });
+    const abaLoadRes = await abaLoadPromise;
+    expect(abaLoadRes.status).toBe("failed");
+
+    qsSpy.mockRestore();
+    shell.remove();
   });
 });

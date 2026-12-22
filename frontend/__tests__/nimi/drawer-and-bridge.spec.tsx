@@ -11,8 +11,12 @@ import type { NimiMonkeytypeHistoryV1 } from "../../src/ts/nimi/types";
 import {
   closeCoachDrawer,
   lastGeneratedDrill,
+  lastTestIsLocalPb,
+  lastWeaknessSummary,
   openCoachDrawer,
   setLastGeneratedDrill,
+  setLastTestIsLocalPb,
+  setLastWeaknessSummary,
 } from "../../src/ts/nimi/coach-state";
 import {
   activateAccountHistoryBucket,
@@ -43,6 +47,8 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
     localStorage.removeItem(GUEST_HISTORY_STORAGE_KEY);
     closeCoachDrawer();
     setLastGeneratedDrill(null);
+    setLastWeaknessSummary(null);
+    setLastTestIsLocalPb(false);
     resetHistoryStoreForTest();
   });
 
@@ -50,6 +56,8 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
     cleanup();
     closeCoachDrawer();
     setLastGeneratedDrill(null);
+    setLastWeaknessSummary(null);
+    setLastTestIsLocalPb(false);
     setRequireRuntimeOverride(null);
     localStorage.removeItem(GUEST_HISTORY_STORAGE_KEY);
     resetHistoryStoreForTest();
@@ -2139,5 +2147,121 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
     });
     const directRes = await pendingSave;
     expect(directRes.status).toBe("failed");
+  });
+
+  it("clears personalized coach weakness telemetry on account switch and revocation while preserving it across transient disconnect", async () => {
+    const shell = document.createElement("nimi-shell") as HTMLElement & {
+      ready: boolean;
+      scope: { viewKey: string } | null;
+      snapshot: unknown;
+      getSlotState: (slotId: string) => null;
+    };
+    let currentScope: { viewKey: string } | null = { viewKey: "connection-1" };
+    let currentViewKey: string | null = "web-acct-a";
+    let revoked = false;
+    Object.defineProperties(shell, {
+      ready: { get: () => true, configurable: true },
+      scope: { get: () => currentScope, configurable: true },
+      snapshot: {
+        get: () => ({
+          revoked,
+          view:
+            !revoked && currentViewKey !== null
+              ? { viewKey: currentViewKey, scope: currentScope }
+              : null,
+          identity:
+            currentViewKey !== null
+              ? {
+                  status: "signed-in",
+                  viewKey: "identity-a",
+                  user: { displayName: "Account A" },
+                }
+              : { status: "signed-out" },
+          runtime: currentScope
+            ? { status: "connected" }
+            : { status: "disconnected" },
+        }),
+        configurable: true,
+      },
+      getSlotState: { value: () => null, configurable: true },
+    });
+    const qsSpy = vi
+      .spyOn(document, "querySelector")
+      .mockImplementation((selector: string) =>
+        selector === "nimi-shell" ? shell : null,
+      );
+    document.body.appendChild(shell);
+
+    setRequireRuntimeOverride(async () => ({
+      ok: false,
+      reason: "disconnected",
+      reasonCode: NIMI_CONNECTION_REQUIRED_REASON_CODE,
+      prompted: false,
+    }));
+
+    render(() => <NimiRuntimeBridge />);
+    await Promise.resolve();
+
+    const sampleWeakness = {
+      capturedAt: "2026-12-22T00:00:00.000Z",
+      wpm: 112,
+      rawWpm: 118,
+      acc: 97,
+      consistency: 88,
+      mode: "time",
+      mode2: "30",
+      language: "english",
+      missedKeys: [
+        { expected: "q", count: 3, commonTypos: [{ typed: "w", count: 2 }] },
+      ],
+      weakBigrams: [{ bigram: "qu", errors: 2, avgMs: 240 }],
+      slowChars: [{ char: "q", avgMs: 220, samples: 4 }],
+      missedWords: [{ word: "quick", count: 2 }],
+    };
+    setLastWeaknessSummary(sampleWeakness);
+    setLastTestIsLocalPb(true);
+
+    // Transient disconnect preserves weakness telemetry
+    currentScope = null;
+    shell.dispatchEvent(
+      new CustomEvent("nimi:scope-change", {
+        detail: {
+          scope: null,
+          viewKey: "web-acct-a",
+          retained: true,
+          reason: "transient-disconnect",
+        },
+      }),
+    );
+    expect(lastWeaknessSummary()).toEqual(sampleWeakness);
+    expect(lastTestIsLocalPb()).toBe(true);
+
+    // Account switch immediately clears Account A's personalized coach telemetry
+    currentScope = { viewKey: "connection-2" };
+    currentViewKey = "web-acct-b";
+    shell.dispatchEvent(
+      new CustomEvent("nimi:scope-change", {
+        detail: {
+          scope: currentScope,
+          viewKey: "web-acct-b",
+          retained: false,
+          reason: "connected",
+        },
+      }),
+    );
+    expect(lastWeaknessSummary()).toBeNull();
+    expect(lastTestIsLocalPb()).toBe(false);
+
+    // Revocation also clears personalized coach telemetry
+    setLastWeaknessSummary(sampleWeakness);
+    setLastTestIsLocalPb(true);
+    revoked = true;
+    currentScope = null;
+    currentViewKey = null;
+    shell.dispatchEvent(new CustomEvent("nimi:revoked"));
+    expect(lastWeaknessSummary()).toBeNull();
+    expect(lastTestIsLocalPb()).toBe(false);
+
+    qsSpy.mockRestore();
   });
 });
