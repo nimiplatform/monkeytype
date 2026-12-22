@@ -17,6 +17,7 @@
     "lint-fix": "turbo run lint -- --fix",
     "build": "pnpm --filter @monkeytype/frontend... run build:nimi",
     "build:web": "pnpm --filter @monkeytype/frontend... run build:nimi-web",
+    "build:web:release": "node scripts/build-web-release.mjs",
     "build-all": "turbo run build",
     "build-be": "turbo run build --filter @monkeytype/backend",
     "build-fe": "turbo run build --filter @monkeytype/frontend",
@@ -66,14 +67,14 @@
     "update-oxc": "pnpm up -D -r oxlint@latest oxfmt@latest oxlint-tsgolint@latest"
   },
   "dependencies": {
-    "@nimiplatform/app-shell": "^0.26.0",
-    "@nimiplatform/sdk": "^0.26.0"
+    "@nimiplatform/app-shell": "^0.27.0",
+    "@nimiplatform/sdk": "^0.27.0"
   },
   "devDependencies": {
     "@commitlint/cli": "20.5.2",
     "@commitlint/config-conventional": "19.2.2",
     "@monkeytype/release": "workspace:*",
-    "@nimiplatform/app-tools": "^0.17.0",
+    "@nimiplatform/app-tools": "^0.18.0",
     "@nimiplatform/nimi-coding": "^0.7.1",
     "@types/node": "24.9.1",
     "@vitest/coverage-v8": "4.1.5",

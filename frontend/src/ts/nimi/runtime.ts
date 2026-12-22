@@ -89,7 +89,8 @@ export function isExplicitScopeTeardown(
   if (
     detail.reason === "signed-out" ||
     detail.reason === "revoked" ||
-    detail.reason === "manual-disconnect"
+    detail.reason === "manual-disconnect" ||
+    detail.reason === "session-changed"
   ) {
     return true;
   }
@@ -115,6 +116,7 @@ export function readPassiveShellState(
     scope && snapshot?.runtime?.status === "connected",
   );
   const viewKey =
+    snapshot?.webView?.viewKey ??
     scope?.viewKey ??
     (snapshot?.identity?.status === "signed-in"
       ? snapshot.identity.viewKey
@@ -177,7 +179,10 @@ export function startPassiveNimiShellObserver(
       : (attachedShell?.scope ?? null);
     const nextViewKey =
       detail?.viewKey ??
-      (nextScope ? (attachedShell?.scope?.viewKey ?? null) : null);
+      attachedShell?.snapshot?.webView?.viewKey ??
+      (nextScope
+        ? (nextScope.viewKey ?? attachedShell?.scope?.viewKey ?? null)
+        : null);
 
     if (!nextScope) {
       abortAllActiveNimiOperations();
@@ -188,7 +193,9 @@ export function startPassiveNimiShellObserver(
             ? "revoked"
             : detail?.reason === "manual-disconnect"
               ? "manual-disconnect"
-              : "signed-out";
+              : detail?.reason === "session-changed"
+                ? "account-switched"
+                : "signed-out";
         options.onScopeCleared(clearReason);
       }
       emitState();
@@ -229,7 +236,8 @@ export function startPassiveNimiShellObserver(
   const attach = (shell: NimiShellElement): void => {
     if (disposed) return;
     attachedShell = shell;
-    previousViewKey = shell.scope?.viewKey ?? null;
+    previousViewKey =
+      shell.snapshot?.webView?.viewKey ?? shell.scope?.viewKey ?? null;
     shell.addEventListener("nimi:ready", handleGenericChange);
     shell.addEventListener("nimi:state-change", handleGenericChange);
     shell.addEventListener("nimi:slot-change", handleGenericChange);

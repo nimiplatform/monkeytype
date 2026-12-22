@@ -233,7 +233,7 @@ describe("AI Typing Coach analyzer, parser, and streaming guard", () => {
   });
 
   it("streams custom topic drills via scope.client.ai.text.streamTurn on coach slot", async () => {
-    const streamTurnSpy = vi.fn(async () => {
+    const streamTurnSpy = vi.fn(async (_input: unknown) => {
       const chunks = [
         "TITLE: Async Streams\n",
         "TIPS:\n- Relax pinky on brackets.\n",

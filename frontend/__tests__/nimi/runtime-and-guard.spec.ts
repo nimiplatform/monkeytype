@@ -4,11 +4,14 @@ import type {
   NimiShellSlotState,
 } from "@nimiplatform/app-shell";
 import { isNimiStorageNotFoundError } from "@nimiplatform/sdk/app";
+import { isNimiRuntimeBuild } from "../../src/ts/nimi/asset-url";
 import {
   isNimiCoachOpen,
   setNimiCoachOpenFlag,
   shouldIgnoreGlobalTypingKey,
 } from "../../src/ts/nimi/keyboard-guard";
+import { loadPassageIntoCustomMode } from "../../src/ts/nimi/practice-loader";
+import { setTestPhase } from "../../src/ts/test/engine/state";
 import {
   getActiveNimiOperationCount,
   isExplicitScopeTeardown,
@@ -80,6 +83,7 @@ function createMockShell(
 
 describe("Nimi passive startup, keyboard guard, and scope lifecycle", () => {
   afterEach(() => {
+    setTestPhase("idle");
     setNimiCoachOpenFlag(false);
     setRequireRuntimeOverride(null);
   });
@@ -237,6 +241,27 @@ describe("Nimi passive startup, keyboard guard, and scope lifecycle", () => {
     expect(cancel4).toHaveBeenCalledTimes(1);
     expect(cleared).toContain("manual-disconnect");
 
+    // 0.27 session-changed with scope: null & retained: false tears down private cache
+    mock.setScope({ viewKey: "acct-gamma" });
+    mock.emit("nimi:scope-change", {
+      scope: { viewKey: "acct-gamma" },
+      retained: false,
+      reason: "connected",
+    });
+    expect(connected).toContain("acct-gamma");
+
+    const cancel5 = vi.fn();
+    registerActiveNimiOperation(cancel5);
+    mock.setScope(null);
+    mock.emit("nimi:scope-change", {
+      scope: null,
+      viewKey: null,
+      retained: false,
+      reason: "session-changed",
+    });
+    expect(cancel5).toHaveBeenCalledTimes(1);
+    expect(cleared.filter((r) => r === "account-switched")).toHaveLength(2);
+
     stop();
   });
 
@@ -263,6 +288,12 @@ describe("Nimi passive startup, keyboard guard, and scope lifecycle", () => {
       isExplicitScopeTeardown({
         retained: false,
         reason: "manual-disconnect",
+      }),
+    ).toBe(true);
+    expect(
+      isExplicitScopeTeardown({
+        retained: false,
+        reason: "session-changed",
       }),
     ).toBe(true);
     expect(isExplicitScopeTeardown({ retained: false })).toBe(true);
@@ -348,5 +379,28 @@ describe("Nimi passive startup, keyboard guard, and scope lifecycle", () => {
         message: "forbidden",
       }),
     ).toBe(false);
+  });
+
+  it("refuses to load an AI drill over an active in-progress typing test", async () => {
+    setTestPhase("active");
+    const loaded = await loadPassageIntoCustomMode(
+      ["steady", "rhythm", "keeps", "accuracy"],
+      "Active Test Guard",
+    );
+    expect(loaded).toBe(false);
+    setTestPhase("idle");
+  });
+
+  it("only treats a real <nimi-shell> tag (not mock-dom's stub <div>) as a Nimi runtime build", () => {
+    expect(isNimiRuntimeBuild()).toBe(false);
+
+    const shellEl = document.createElement("nimi-shell");
+    const qsSpy = vi
+      .spyOn(document, "querySelector")
+      .mockImplementation((selector: string) =>
+        selector === "nimi-shell" ? shellEl : null,
+      );
+    expect(isNimiRuntimeBuild()).toBe(true);
+    qsSpy.mockRestore();
   });
 });

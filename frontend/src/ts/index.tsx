@@ -5,7 +5,7 @@
 // (keeping index.html free of inline scripts for managed-web CSP compliance).
 try {
   const cachedTheme = localStorage.getItem("firstPaintThemeCss");
-  if (cachedTheme) {
+  if (cachedTheme !== null && cachedTheme.length > 0) {
     const style = document.createElement("style");
     style.textContent = cachedTheme;
     document.head.appendChild(style);

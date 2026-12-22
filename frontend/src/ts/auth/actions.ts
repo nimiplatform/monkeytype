@@ -21,6 +21,7 @@ import {
   finishSignUp,
   getProviderUser,
   initAuth,
+  initOfflineAuth,
   linkMethod,
   reauthenticateWithProvider,
   signInToProvider,
@@ -53,6 +54,10 @@ const unavailable = "Authentication uninitialized";
 function notifyUnavailable(): AuthActionResult {
   showErrorNotification(unavailable, { durationMs: 3000 });
   return { status: "error" };
+}
+
+export function startOfflineAuth(): void {
+  initOfflineAuth();
 }
 
 /**

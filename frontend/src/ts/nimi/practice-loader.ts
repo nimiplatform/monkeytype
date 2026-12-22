@@ -6,6 +6,7 @@ import { getRoutePage } from "../states/router";
 import { getLoadedChallenge, setLoadedChallenge } from "../states/test";
 import * as CustomText from "../test/engine/custom-text";
 import * as PractiseWords from "../test/engine/practise-words";
+import { isTestActive } from "../test/engine/state";
 import { restartTest } from "../test/test-logic";
 import { closeCoachDrawer } from "./coach-state";
 
@@ -17,6 +18,8 @@ export async function loadPassageIntoCustomMode(
   words: readonly string[],
   label = "AI Coach",
 ): Promise<boolean> {
+  // Never reset or clobber an in-progress typing test.
+  if (isTestActive()) return false;
   const cleanWords = words.map((w) => w.trim()).filter((w) => w.length > 0);
   if (cleanWords.length === 0) return false;
 

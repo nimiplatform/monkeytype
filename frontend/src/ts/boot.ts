@@ -3,9 +3,8 @@ import { loadFromLocalStorage } from "./config/lifecycle";
 import * as Cookies from "./cookies";
 import * as MerchBanner from "./elements/merch-banner";
 import * as Psa from "./elements/psa";
-import { startAuth } from "./auth/actions";
+import { startAuth, startOfflineAuth } from "./auth/actions";
 import { firebaseAuthProvider } from "./auth/providers/firebase";
-import { initOfflineAuth } from "./auth/system";
 import { isNimiRuntimeBuild } from "./nimi/asset-url";
 import { initConnection } from "./states/connection";
 import { setAppReady, setVersion } from "./states/core";
@@ -22,7 +21,7 @@ export async function boot(): Promise<void> {
 
   if (isNimiRuntimeBuild()) {
     const configLoaded = loadFromLocalStorage();
-    initOfflineAuth();
+    startOfflineAuth();
     await configLoaded;
     setAppReady(true);
     unregisterServiceWorkers();

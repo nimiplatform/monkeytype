@@ -6,6 +6,7 @@ import {
   PluginOption,
   CSSOptions,
 } from "vite";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { nimiAppVitePlugin } from "@nimiplatform/app-tools/vite";
@@ -32,6 +33,19 @@ import { workspacePackagesAlias } from "./vite-plugins/workspace-packages";
 
 const frontendDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(frontendDir, "..");
+
+function readRootPackageVersion(): string {
+  try {
+    const pkg = JSON.parse(
+      readFileSync(path.join(repoRoot, "package.json"), "utf8"),
+    ) as { version?: unknown };
+    return typeof pkg.version === "string" && pkg.version.trim().length > 0
+      ? pkg.version.trim()
+      : "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+}
 
 function getFontsConfig(): string {
   return `\n${Object.keys(Fonts)
@@ -144,22 +158,31 @@ function getPlugins({
 function getBuildOptions({
   enableSourceMaps,
   outDir,
+  isWebRelease,
+  releaseVersion,
 }: {
   enableSourceMaps: boolean;
   outDir: string;
+  isWebRelease: boolean;
+  releaseVersion: string;
 }): BuildEnvironmentOptions {
+  const releasePrefix = isWebRelease ? `_releases/${releaseVersion}/` : "";
   return {
     sourcemap: enableSourceMaps,
     emptyOutDir: true,
     outDir,
     assetsInlineLimit: 0, //dont inline small files as data
     rolldownOptions: {
-      input: {
-        monkeytype: path.resolve(frontendDir, "src/index.html"),
-        privacy: path.resolve(frontendDir, "src/privacy-policy.html"),
-        security: path.resolve(frontendDir, "src/security-policy.html"),
-        terms: path.resolve(frontendDir, "src/terms-of-service.html"),
-      },
+      input: isWebRelease
+        ? {
+            monkeytype: path.resolve(frontendDir, "src/index.html"),
+          }
+        : {
+            monkeytype: path.resolve(frontendDir, "src/index.html"),
+            privacy: path.resolve(frontendDir, "src/privacy-policy.html"),
+            security: path.resolve(frontendDir, "src/security-policy.html"),
+            terms: path.resolve(frontendDir, "src/terms-of-service.html"),
+          },
       output: {
         assetFileNames: (assetInfo) => {
           let extType = (assetInfo.names[0] as string).split(".").at(1);
@@ -176,17 +199,17 @@ function getBuildOptions({
           if (
             /\.(woff|woff2|eot|ttf|otf)$/.test(assetInfo.names[0] as string)
           ) {
-            return `webfonts/[name]-[hash].${extType}`;
+            return `${releasePrefix}webfonts/[name]-[hash].${extType}`;
           }
           // oxlint-disable-next-line no-deprecated
           if (assetInfo.name === "misc.css") {
-            return `${extType}/vendor.[hash][extname]`;
+            return `${releasePrefix}${extType}/vendor.[hash][extname]`;
           }
 
-          return `${extType}/[name].[hash][extname]`;
+          return `${releasePrefix}${extType}/[name].[hash][extname]`;
         },
-        chunkFileNames: "js/[name].[hash].js",
-        entryFileNames: "js/[name].[hash].js",
+        chunkFileNames: `${releasePrefix}js/[name].[hash].js`,
+        entryFileNames: `${releasePrefix}js/[name].[hash].js`,
         codeSplitting: {
           groups: [
             {
@@ -274,17 +297,26 @@ function getCssOptions({
 
 export default defineConfig(({ mode }): UserConfig => {
   const env = loadEnv(mode, frontendDir, "");
+  const isWebRelease = mode === "web-release";
   const isWebCarrier =
     mode === "web" ||
-    mode === "web-release" ||
+    isWebRelease ||
     process.env["NIMI_APP_CARRIER"] === "web";
   const isDevelopment = mode === "development" || mode === "test";
   const outDir = path.resolve(frontendDir, isWebCarrier ? "dist-web" : "dist");
+  const envWebVersion = process.env["NIMI_WEB_VERSION"]?.trim() ?? "";
+  const releaseVersion =
+    envWebVersion.length > 0 ? envWebVersion : readRootPackageVersion();
 
   return {
     base: isDevelopment || isWebCarrier ? "/" : "./",
     plugins: getPlugins({ isDevelopment, isWebCarrier, env }),
-    build: getBuildOptions({ enableSourceMaps: false, outDir }),
+    build: getBuildOptions({
+      enableSourceMaps: false,
+      outDir,
+      isWebRelease,
+      releaseVersion,
+    }),
     css: getCssOptions({ isDevelopment }),
     define: {
       "import.meta.env.VITE_NIMI_MODE": JSON.stringify("1"),

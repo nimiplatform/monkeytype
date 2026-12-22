@@ -21,7 +21,7 @@ All AI model selection and credentials are managed by Nimi Center on your Nimi P
 
 - **Guest Preview mode (before connecting Nimi):** Typing preferences, themes, local personal bests, session history, and guest AI drills stay strictly inside your browser (`localStorage`) and are **not** synced to your Nimi PC.
 - **Connected Nimi PC mode:** Use explicit **Save to Nimi PC** and **Restore from Nimi PC** actions inside the Nimi AI Typing Coach drawer to persist your personal bests, session stats, and saved AI drills in Nimi Runtime managed storage (`monkeytype/v1/history.json`).
-- **Account isolation:** Guest local typing history and authenticated Nimi PC records remain strictly isolated. If non-empty guest history or drills exist when you connect a Nimi account, Monkeytype prompts you once to explicitly import or keep them separate—never merging silently. Signing out or revoking authorization immediately aborts in-flight AI streams and clears authenticated in-memory caches.
+- **Account isolation:** Guest local typing history and authenticated Nimi PC records remain strictly isolated—never merging silently. Signing out or revoking authorization immediately aborts in-flight AI streams and clears authenticated in-memory caches while preserving your guest local history.
 
 ## Known limitations
 

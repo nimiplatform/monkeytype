@@ -236,7 +236,18 @@ export function NimiCoachDrawer(): JSXElement {
   const handlePracticeDrill = async (
     drill: ParsedCoachDrill | SavedAiDrill,
   ): Promise<void> => {
-    await loadPassageIntoCustomMode(drill.words, drill.title);
+    const loaded = await loadPassageIntoCustomMode(drill.words, drill.title);
+    if (!loaded) {
+      const refusal = {
+        kind: "info" as const,
+        text: "Finish or restart your in-progress typing test before loading a new drill.",
+      };
+      if (coachActiveTab() === "sync") {
+        setSyncNotice(refusal);
+      } else {
+        setNotice(refusal);
+      }
+    }
   };
 
   const handleSaveCurrentDrill = (): void => {

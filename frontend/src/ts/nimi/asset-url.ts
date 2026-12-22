@@ -17,7 +17,7 @@ export function isNimiRuntimeBuild(): boolean {
   }
   if (
     typeof document !== "undefined" &&
-    document.querySelector("nimi-shell") !== null
+    document.querySelector("nimi-shell")?.tagName.toUpperCase() === "NIMI-SHELL"
   ) {
     return true;
   }

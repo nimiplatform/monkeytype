@@ -82,10 +82,18 @@ export function Footer(): JSXElement {
               icon: "fa-file-contract",
               fixedWidth: true,
             }}
-            href={resolveAssetUrl("/terms-of-service.html")}
+            href={
+              import.meta.env.MODE === "web-release"
+                ? "https://monkeytype.com/terms-of-service"
+                : resolveAssetUrl("/terms-of-service.html")
+            }
           />
           <Button
-            href={resolveAssetUrl("/security-policy.html")}
+            href={
+              import.meta.env.MODE === "web-release"
+                ? "https://monkeytype.com/security-policy"
+                : resolveAssetUrl("/security-policy.html")
+            }
             variant="text"
             text="security"
             fa={{
@@ -94,7 +102,11 @@ export function Footer(): JSXElement {
             }}
           />
           <Button
-            href={resolveAssetUrl("/privacy-policy.html")}
+            href={
+              import.meta.env.MODE === "web-release"
+                ? "https://monkeytype.com/privacy-policy"
+                : resolveAssetUrl("/privacy-policy.html")
+            }
             variant="text"
             text="privacy"
             fa={{

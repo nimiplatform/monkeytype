@@ -325,11 +325,12 @@ export function hydrateAccountHistoryFromRemote(
     readonly lastSyncedAt: string | null;
     readonly sizeBytes: number;
     readonly storageKind: "json" | "asset";
+    readonly status?: "synced" | "unsynced";
   },
 ): void {
   setAccountHistorySignal(history);
   setSyncMeta({
-    status: "synced",
+    status: meta.status ?? "synced",
     lastSyncedAt: meta.lastSyncedAt,
     testCount: history.recentTests.length,
     pbCount: Object.keys(history.personalBests).length,

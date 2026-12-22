@@ -10,6 +10,7 @@ vi.mock("../../src/ts/config/lifecycle", () => ({
 }));
 vi.mock("../../src/ts/auth/actions", () => ({
   startAuth: vi.fn(async () => auth.promise),
+  startOfflineAuth: vi.fn(),
 }));
 vi.mock("../../src/ts/auth/providers/firebase", () => ({
   firebaseAuthProvider: {},

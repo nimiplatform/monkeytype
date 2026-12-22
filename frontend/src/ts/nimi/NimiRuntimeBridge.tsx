@@ -2,7 +2,10 @@ import { JSXElement, onCleanup, onMount } from "solid-js";
 import { setNimiSession } from "./coach-state";
 import {
   activateAccountHistoryBucket,
+  getAccountHistory,
   hydrateAccountHistoryFromRemote,
+  isHistoryEmpty,
+  mergeHistoryDocuments,
   purgeAuthenticatedHistoryCache,
 } from "./history-store";
 import { startPassiveNimiShellObserver } from "./runtime";
@@ -32,15 +35,29 @@ export function NimiRuntimeBridge(): JSXElement {
         activateAccountHistoryBucket(viewKey);
 
         // Passively hydrate authenticated account history from Nimi PC into
-        // isolated memory if a remote record exists. Never touches guest data.
+        // isolated memory if a remote record exists. Never touches guest data
+        // and never clobbers a test completed while hydration was in flight.
         void loadHistoryFromNimiPc({ silent: true }).then((result) => {
           if (hydratedViewKey !== viewKey) return;
           if (result.status === "loaded") {
-            hydrateAccountHistoryFromRemote(result.history, {
-              lastSyncedAt: result.history.updatedAt,
-              sizeBytes: result.sizeBytes,
-              storageKind: result.storageKind,
-            });
+            const currentAccount = getAccountHistory();
+            if (isHistoryEmpty(currentAccount)) {
+              hydrateAccountHistoryFromRemote(result.history, {
+                lastSyncedAt: result.history.updatedAt,
+                sizeBytes: result.sizeBytes,
+                storageKind: result.storageKind,
+              });
+            } else {
+              hydrateAccountHistoryFromRemote(
+                mergeHistoryDocuments(currentAccount, result.history),
+                {
+                  lastSyncedAt: result.history.updatedAt,
+                  sizeBytes: result.sizeBytes,
+                  storageKind: result.storageKind,
+                  status: "unsynced",
+                },
+              );
+            }
           }
         });
       },
