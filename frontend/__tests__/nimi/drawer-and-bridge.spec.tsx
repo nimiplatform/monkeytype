@@ -1,10 +1,12 @@
+import { NIMI_CONNECTION_REQUIRED_REASON_CODE } from "@nimiplatform/app-shell";
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { NIMI_CONNECTION_REQUIRED_REASON_CODE } from "@nimiplatform/app-shell";
 
 vi.mock("../../src/ts/nimi/practice-loader", () => ({
   loadPassageIntoCustomMode: vi.fn(async () => true),
 }));
+
+import type { NimiMonkeytypeHistoryV1 } from "../../src/ts/nimi/types";
 
 import {
   closeCoachDrawer,
@@ -30,12 +32,11 @@ import {
   resetHistoryStoreForTest,
   saveAiDrillToHistory,
 } from "../../src/ts/nimi/history-store";
-import { loadPassageIntoCustomMode } from "../../src/ts/nimi/practice-loader";
 import { NimiCoachDrawer } from "../../src/ts/nimi/NimiCoachDrawer";
 import { NimiRuntimeBridge } from "../../src/ts/nimi/NimiRuntimeBridge";
+import { loadPassageIntoCustomMode } from "../../src/ts/nimi/practice-loader";
 import { setRequireRuntimeOverride } from "../../src/ts/nimi/runtime";
 import { saveHistoryToNimiPc } from "../../src/ts/nimi/storage-sync";
-import type { NimiMonkeytypeHistoryV1 } from "../../src/ts/nimi/types";
 
 describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
   beforeEach(() => {
@@ -67,9 +68,15 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
     openCoachDrawer("weakness");
     const { container, getByTestId } = render(() => <NimiCoachDrawer />);
 
-    expect(container.querySelector("nimi-model-pill[slot-id='coach']")).not.toBeNull();
-    expect(container.querySelector("[data-testid='nimi-guest-import-banner']")).toBeNull();
-    expect(container.textContent).not.toMatch(/Guest Preview|Guest Local Only|Connected as/i);
+    expect(
+      container.querySelector("nimi-model-pill[slot-id='coach']"),
+    ).not.toBeNull();
+    expect(
+      container.querySelector("[data-testid='nimi-guest-import-banner']"),
+    ).toBeNull();
+    expect(container.textContent).not.toMatch(
+      /Guest Preview|Guest Local Only|Connected as/i,
+    );
 
     // Triggering AI generation when disconnected returns quietly with zero redundant status banner
     fireEvent.click(getByTestId("nimi-generate-weakness-btn"));
@@ -78,13 +85,19 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
     expect(container.querySelector("[role='status']")).toBeNull();
 
     // Switch to History & PC Sync tab: no Guest Local Only / Connected badges, quiet return on save/restore
-    const syncTab = container.querySelector<HTMLButtonElement>("[data-coach-tab='sync']");
+    const syncTab = container.querySelector<HTMLButtonElement>(
+      "[data-coach-tab='sync']",
+    );
     expect(syncTab).not.toBeNull();
     if (syncTab) {
       fireEvent.click(syncTab);
     }
-    expect(container.querySelector("[data-testid='nimi-guest-import-banner']")).toBeNull();
-    expect(container.textContent).not.toMatch(/Guest Preview|Guest Local Only|Connected as/i);
+    expect(
+      container.querySelector("[data-testid='nimi-guest-import-banner']"),
+    ).toBeNull();
+    expect(container.textContent).not.toMatch(
+      /Guest Preview|Guest Local Only|Connected as/i,
+    );
 
     fireEvent.click(getByTestId("nimi-sync-save-btn"));
     await Promise.resolve();
@@ -110,6 +123,10 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
       scope: { get: () => currentScope, configurable: true },
       snapshot: {
         get: () => ({
+          revoked: false,
+          view: currentScope
+            ? { viewKey: currentScope.viewKey, scope: currentScope }
+            : null,
           identity: currentScope
             ? {
                 status: "signed-in",
@@ -170,7 +187,16 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
       title: "Bridge Drill",
       coachingTips: ["Keep wrists steady."],
       passage: "steady rhythm keeps accuracy sharp across long passages",
-      words: ["steady", "rhythm", "keeps", "accuracy", "sharp", "across", "long", "passages"],
+      words: [
+        "steady",
+        "rhythm",
+        "keeps",
+        "accuracy",
+        "sharp",
+        "across",
+        "long",
+        "passages",
+      ],
     });
     expect(getAccountHistory().recentTests).toHaveLength(1);
 
@@ -221,6 +247,8 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
       scope: { get: () => currentScope, configurable: true },
       snapshot: {
         get: () => ({
+          revoked: false,
+          view: { viewKey: currentScope.viewKey, scope: currentScope },
           identity: {
             status: "signed-in",
             viewKey: currentScope.viewKey,
@@ -367,7 +395,8 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
           runtime: currentScope
             ? { status: "connected" }
             : { status: "disconnected" },
-          webView: { viewKey: "acct-retry-1", scope: currentScope },
+          revoked: false,
+          view: { viewKey: "acct-retry-1", scope: currentScope },
         }),
         configurable: true,
       },
@@ -548,7 +577,7 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
     qsSpy.mockRestore();
   });
 
-  it("hydrates when attach observes webView.viewKey before runtime connects and runtime later connects via nimi:state-change", async () => {
+  it("hydrates when attach observes view.viewKey before runtime connects and runtime later connects via nimi:state-change", async () => {
     const shell = document.createElement("nimi-shell") as HTMLElement & {
       ready: boolean;
       scope: { viewKey: string } | null;
@@ -568,7 +597,8 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
             user: { displayName: "Typist" },
           },
           runtime: { status: runtimeStatus },
-          webView: { viewKey: "acct-early-attach", scope: currentScope },
+          revoked: false,
+          view: { viewKey: "acct-early-attach", scope: currentScope },
         }),
         configurable: true,
       },
@@ -671,7 +701,8 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
           runtime: currentScope
             ? { status: "connected" }
             : { status: "disconnected" },
-          webView: { viewKey: "acct-empty-1", scope: currentScope },
+          revoked: false,
+          view: { viewKey: "acct-empty-1", scope: currentScope },
         }),
         configurable: true,
       },
@@ -781,7 +812,8 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
           runtime: currentScope
             ? { status: "connected" }
             : { status: "disconnected" },
-          webView: currentScope
+          revoked: false,
+          view: currentScope
             ? { viewKey: currentScope.viewKey, scope: currentScope }
             : null,
         }),
@@ -974,7 +1006,8 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
             user: { displayName: "Typist" },
           },
           runtime: { status: "connected" },
-          webView: { viewKey: "acct-drawer-save", scope: currentScope },
+          revoked: false,
+          view: { viewKey: "acct-drawer-save", scope: currentScope },
         }),
         configurable: true,
       },
@@ -1085,7 +1118,9 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
       snapshot: unknown;
       getSlotState: (slotId: string) => null;
     };
-    let currentScope: { viewKey: string } | null = { viewKey: "acct-inflight-1" };
+    let currentScope: { viewKey: string } | null = {
+      viewKey: "acct-inflight-1",
+    };
     Object.defineProperties(shell, {
       ready: { get: () => true, configurable: true },
       scope: { get: () => currentScope, configurable: true },
@@ -1099,7 +1134,8 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
           runtime: currentScope
             ? { status: "connected" }
             : { status: "disconnected" },
-          webView: { viewKey: "acct-inflight-1", scope: currentScope },
+          revoked: false,
+          view: { viewKey: "acct-inflight-1", scope: currentScope },
         }),
         configurable: true,
       },
@@ -1228,7 +1264,7 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
     qsSpy.mockRestore();
   });
 
-  it("handles real Hosted Web webView.viewKey ('web-1-1') with rotating scope.viewKey ('connection-1' -> 'connection-2') and synchronous scope-change + state-change across connect, transient disconnect, save, delete, and restore", async () => {
+  it("handles real Hosted Web view.viewKey ('web-1-1') with rotating scope.viewKey ('connection-1' -> 'connection-2') and synchronous scope-change + state-change across connect, transient disconnect, save, delete, and restore", async () => {
     const shell = document.createElement("nimi-shell") as HTMLElement & {
       ready: boolean;
       scope: import("@nimiplatform/app-shell").NimiAppScope | null;
@@ -1275,7 +1311,15 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
           topicLabel: "weakness",
           coachingTips: ["Keep even rhythm."],
           passage: "steady fingers guide clean smooth typing flow",
-          words: ["steady", "fingers", "guide", "clean", "smooth", "typing", "flow"],
+          words: [
+            "steady",
+            "fingers",
+            "guide",
+            "clean",
+            "smooth",
+            "typing",
+            "flow",
+          ],
           createdAt: "2026-12-19T00:00:00.000Z",
         },
       ],
@@ -1295,7 +1339,8 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
     });
 
     let ac = new AbortController();
-    let currentScope: import("@nimiplatform/app-shell").NimiAppScope | null = null;
+    let currentScope: import("@nimiplatform/app-shell").NimiAppScope | null =
+      null;
     let runtimeStatus: "connecting" | "connected" | "recovering" = "connecting";
 
     Object.defineProperties(shell, {
@@ -1312,8 +1357,8 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
             runtimeStatus === "connected" && currentScope
               ? { status: "connected", scope: currentScope }
               : { status: runtimeStatus },
-          webView: { viewKey: "web-1-1", scope: currentScope },
-          pendingRevocation: false,
+          revoked: false,
+          view: { viewKey: "web-1-1", scope: currentScope },
         }),
         configurable: true,
       },
@@ -1338,7 +1383,7 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
       return { ok: true, scope: currentScope };
     });
 
-    // (c) Attach while disconnected with retained webView.viewKey = "web-1-1"
+    // (c) Attach while disconnected with retained view.viewKey = "web-1-1"
     render(() => <NimiRuntimeBridge />);
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(getActiveAccountViewKey()).toBe("web-1-1");
@@ -1408,7 +1453,7 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
     shell.dispatchEvent(new CustomEvent("nimi:state-change"));
     expect(getAccountHistory().savedDrills).toHaveLength(2);
 
-    // Reconnect with rotating scope.viewKey = "connection-2", SAME webView.viewKey = "web-1-1"
+    // Reconnect with rotating scope.viewKey = "connection-2", SAME view.viewKey = "web-1-1"
     ac = new AbortController();
     currentScope = {
       viewKey: "connection-2",
@@ -1456,7 +1501,7 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
       (remoteDoc["savedDrills"] as { title: string }[]).map((d) => d.title),
     ).toEqual(["Remote Hosted Web Drill"]);
 
-    // (d) Explicit Restore via NimiCoachDrawer on connection-2 works cleanly with webView.viewKey = "web-1-1"
+    // (d) Explicit Restore via NimiCoachDrawer on connection-2 works cleanly with view.viewKey = "web-1-1"
     fireEvent.click(getByTestId("nimi-sync-restore-btn"));
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(readJson).toHaveBeenCalledTimes(2);
@@ -1724,12 +1769,16 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
       words: ["remove", "this", "drill", "while", "save", "runs"],
     });
 
-    let resolveWrite!: (value: { relativePath: string; sizeBytes: number }) => void;
-    const writePromise = new Promise<{ relativePath: string; sizeBytes: number }>(
-      (resolve) => {
-        resolveWrite = resolve;
-      },
-    );
+    let resolveWrite!: (value: {
+      relativePath: string;
+      sizeBytes: number;
+    }) => void;
+    const writePromise = new Promise<{
+      relativePath: string;
+      sizeBytes: number;
+    }>((resolve) => {
+      resolveWrite = resolve;
+    });
     const writeJson = vi.fn(async () => writePromise);
 
     setRequireRuntimeOverride(async () => ({
@@ -1756,7 +1805,10 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
       keepDrill.id,
     ]);
 
-    resolveWrite({ relativePath: "monkeytype/v1/history.json", sizeBytes: 512 });
+    resolveWrite({
+      relativePath: "monkeytype/v1/history.json",
+      sizeBytes: 512,
+    });
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     // Drill stays deleted and syncMeta MUST remain unsynced with live counts
@@ -1788,12 +1840,16 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
     const readPromise = new Promise((resolve) => {
       resolveRead = resolve;
     });
-    let resolveWrite!: (value: { relativePath: string; sizeBytes: number }) => void;
-    const writePromise = new Promise<{ relativePath: string; sizeBytes: number }>(
-      (resolve) => {
-        resolveWrite = resolve;
-      },
-    );
+    let resolveWrite!: (value: {
+      relativePath: string;
+      sizeBytes: number;
+    }) => void;
+    const writePromise = new Promise<{
+      relativePath: string;
+      sizeBytes: number;
+    }>((resolve) => {
+      resolveWrite = resolve;
+    });
 
     const readJson = vi.fn(async (_path: string) => readPromise);
     const writeJson = vi.fn(
@@ -1842,7 +1898,14 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
             topicLabel: "remote",
             coachingTips: [],
             passage: "steady fingers rhythm accuracy precision flow",
-            words: ["steady", "fingers", "rhythm", "accuracy", "precision", "flow"],
+            words: [
+              "steady",
+              "fingers",
+              "rhythm",
+              "accuracy",
+              "precision",
+              "flow",
+            ],
             createdAt: "2026-12-19T00:00:00.000Z",
           },
         ],
@@ -1875,7 +1938,10 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
       timestamp: 1_700_000_099_000,
     });
 
-    resolveWrite({ relativePath: "monkeytype/v1/history.json", sizeBytes: 420 });
+    resolveWrite({
+      relativePath: "monkeytype/v1/history.json",
+      sizeBytes: 420,
+    });
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     // Live store keeps the new test without resurrecting sharedDrill, and syncMeta stays unsynced
@@ -1962,12 +2028,16 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
       words: ["stale", "session", "one", "drill", "content", "words"],
     });
 
-    let resolveWrite!: (value: { relativePath: string; sizeBytes: number }) => void;
-    const writePromise = new Promise<{ relativePath: string; sizeBytes: number }>(
-      (resolve) => {
-        resolveWrite = resolve;
-      },
-    );
+    let resolveWrite!: (value: {
+      relativePath: string;
+      sizeBytes: number;
+    }) => void;
+    const writePromise = new Promise<{
+      relativePath: string;
+      sizeBytes: number;
+    }>((resolve) => {
+      resolveWrite = resolve;
+    });
     const writeJson = vi.fn(
       async (_path: string, _value: unknown) => writePromise,
     );
@@ -2015,7 +2085,10 @@ describe("NimiCoachDrawer & NimiRuntimeBridge Phase 2.2 contract", () => {
     });
 
     // Session 1's writeJson resolves late -> MUST NOT overwrite session 2's clean synced state
-    resolveWrite({ relativePath: "monkeytype/v1/history.json", sizeBytes: 999 });
+    resolveWrite({
+      relativePath: "monkeytype/v1/history.json",
+      sizeBytes: 999,
+    });
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(getActiveAccountViewKey()).toBe("acct-aba");

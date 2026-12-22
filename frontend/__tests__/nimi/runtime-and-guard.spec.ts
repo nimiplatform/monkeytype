@@ -46,10 +46,12 @@ function createMockShell(
     },
     get snapshot() {
       return {
+        revoked: false,
+        view: scope ? { viewKey: scope.viewKey, scope } : null,
         identity: scope
           ? {
               status: "signed-in",
-              viewKey: scope.viewKey,
+              viewKey: "identity-1",
               user: { displayName: "Typist" },
             }
           : { status: "signed-out" },
@@ -125,6 +127,42 @@ describe("Nimi passive startup, keyboard guard, and scope lifecycle", () => {
     expect(guardSpy).not.toHaveBeenCalled();
     expect(clearedReasons).toEqual([]);
 
+    stop();
+  });
+
+  it("clears revoked access on attach and state changes without using an identity as an admitted view", async () => {
+    const mock = createMockShell();
+    let revoked = true;
+    Object.defineProperty(mock.shell, "snapshot", {
+      get: () => ({
+        revoked,
+        view: null,
+        identity: { status: "signed-in", viewKey: "identity-1" },
+        runtime: { status: "disconnected" },
+      }),
+    });
+    const cleared = vi.fn();
+    const activated = vi.fn();
+    const stop = startPassiveNimiShellObserver({
+      onStateChange: () => undefined,
+      onScopeCleared: cleared,
+      onAccountViewActivated: activated,
+      resolveShell: async () => mock.shell,
+    });
+    await Promise.resolve();
+    expect(cleared).toHaveBeenCalledWith("revoked");
+    mock.emit("nimi:revoked");
+    revoked = false;
+    mock.emit("nimi:state-change");
+    expect(cleared).toHaveBeenCalledTimes(1);
+    expect(readPassiveShellState(mock.shell).viewKey).toBeNull();
+    expect(activated).not.toHaveBeenCalled();
+    const cancel = vi.fn();
+    registerActiveNimiOperation(cancel);
+    revoked = true;
+    mock.emit("nimi:state-change");
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(cleared).toHaveBeenCalledTimes(2);
     stop();
   });
 
@@ -273,9 +311,9 @@ describe("Nimi passive startup, keyboard guard, and scope lifecycle", () => {
       }),
     ).toBe(false);
     expect(isExplicitScopeTeardown({ retained: true })).toBe(false);
-    expect(
-      isExplicitScopeTeardown({ reason: "transient-disconnect" }),
-    ).toBe(false);
+    expect(isExplicitScopeTeardown({ reason: "transient-disconnect" })).toBe(
+      false,
+    );
     expect(isExplicitScopeTeardown({})).toBe(false);
     expect(isExplicitScopeTeardown(null)).toBe(false);
     expect(
@@ -404,10 +442,11 @@ describe("Nimi passive startup, keyboard guard, and scope lifecycle", () => {
     qsSpy.mockRestore();
   });
 
-  it("defers onAccountConnected until runtime is usable when attach sees webView.viewKey before connect, then notifies on scope-change or state-change", async () => {
+  it("defers onAccountConnected until runtime is usable when attach sees view.viewKey before connect, then notifies on scope-change or state-change", async () => {
     const target = new EventTarget();
     let scope: { viewKey: string } | null = null;
-    let runtimeStatus: "connecting" | "connected" | "disconnected" = "connecting";
+    let runtimeStatus: "connecting" | "connected" | "disconnected" =
+      "connecting";
 
     const shell = {
       ready: true,
@@ -422,7 +461,8 @@ describe("Nimi passive startup, keyboard guard, and scope lifecycle", () => {
             user: { displayName: "Typist" },
           },
           runtime: { status: runtimeStatus },
-          webView: { viewKey: "acct-pending", scope },
+          revoked: false,
+          view: { viewKey: "acct-pending", scope },
         };
       },
       getSlotState: vi.fn(() => null),
@@ -445,7 +485,7 @@ describe("Nimi passive startup, keyboard guard, and scope lifecycle", () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    // Retained webView activates the isolated account bucket, but runtime is
+    // Retained view activates the isolated account bucket, but runtime is
     // not connected yet so onAccountConnected must wait.
     expect(activated).toEqual(["acct-pending"]);
     expect(connected).toEqual([]);
@@ -473,12 +513,15 @@ describe("Nimi passive startup, keyboard guard, and scope lifecycle", () => {
     stop();
   });
 
-  it("uses canonical Hosted Web webView.viewKey across rotating scope.viewKey connections and synchronous scope-change + state-change events, and rejects aborted scopes", async () => {
+  it("uses canonical Hosted Web view.viewKey across rotating scope.viewKey connections and synchronous scope-change + state-change events, and rejects aborted scopes", async () => {
     const target = new EventTarget();
     let ac = new AbortController();
     let scope: { viewKey: string; signal: AbortSignal } | null = null;
-    let runtimeStatus: "connecting" | "connected" | "recovering" | "disconnected" =
-      "connecting";
+    let runtimeStatus:
+      | "connecting"
+      | "connected"
+      | "recovering"
+      | "disconnected" = "connecting";
 
     const shell = {
       ready: true,
@@ -496,8 +539,8 @@ describe("Nimi passive startup, keyboard guard, and scope lifecycle", () => {
             runtimeStatus === "connected" && scope
               ? { status: "connected", scope }
               : { status: runtimeStatus },
-          webView: { viewKey: "web-1-1", scope },
-          pendingRevocation: false,
+          revoked: false,
+          view: { viewKey: "web-1-1", scope },
         };
       },
       getSlotState: vi.fn(() => null),
@@ -524,7 +567,7 @@ describe("Nimi passive startup, keyboard guard, and scope lifecycle", () => {
     expect(connected).toEqual([]);
     expect(cleared).toEqual([]);
 
-    // Connect with scope.viewKey = "connection-1" while webView.viewKey = "web-1-1"
+    // Connect with scope.viewKey = "connection-1" while view.viewKey = "web-1-1"
     // Real nimi-shell dispatches nimi:scope-change AND nimi:state-change synchronously
     scope = { viewKey: "connection-1", signal: ac.signal };
     runtimeStatus = "connected";
@@ -568,7 +611,7 @@ describe("Nimi passive startup, keyboard guard, and scope lifecycle", () => {
 
     expect(cleared).toEqual([]);
 
-    // Reconnect with rotating scope.viewKey = "connection-2", SAME webView.viewKey = "web-1-1"
+    // Reconnect with rotating scope.viewKey = "connection-2", SAME view.viewKey = "web-1-1"
     const ac2 = new AbortController();
     scope = { viewKey: "connection-2", signal: ac2.signal };
     runtimeStatus = "connected";
