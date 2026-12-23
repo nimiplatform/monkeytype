@@ -3,7 +3,7 @@ import { JSXElement } from "solid-js";
 import { getIsScreenshotting } from "../../../states/core";
 import { showModal } from "../../../states/modals";
 import { isFocusMode } from "../../../states/test";
-import { resolveAssetUrl } from "../../../nimi/asset-url";
+import { isNimiRuntimeBuild, resolveAssetUrl } from "../../../nimi/asset-url";
 import { cn } from "../../../utils/cn";
 import { Button } from "../../common/Button";
 import { isLoadingShown } from "../../core/PageSwitcher";
@@ -83,14 +83,14 @@ export function Footer(): JSXElement {
               fixedWidth: true,
             }}
             href={
-              import.meta.env.MODE === "web-release"
+              import.meta.env.MODE === "web-release" || isNimiRuntimeBuild()
                 ? "https://monkeytype.com/terms-of-service"
                 : resolveAssetUrl("/terms-of-service.html")
             }
           />
           <Button
             href={
-              import.meta.env.MODE === "web-release"
+              import.meta.env.MODE === "web-release" || isNimiRuntimeBuild()
                 ? "https://monkeytype.com/security-policy"
                 : resolveAssetUrl("/security-policy.html")
             }
@@ -103,7 +103,7 @@ export function Footer(): JSXElement {
           />
           <Button
             href={
-              import.meta.env.MODE === "web-release"
+              import.meta.env.MODE === "web-release" || isNimiRuntimeBuild()
                 ? "https://monkeytype.com/privacy-policy"
                 : resolveAssetUrl("/privacy-policy.html")
             }

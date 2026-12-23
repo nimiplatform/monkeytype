@@ -173,16 +173,11 @@ function getBuildOptions({
     outDir,
     assetsInlineLimit: 0, //dont inline small files as data
     rolldownOptions: {
-      input: isWebRelease
-        ? {
-            monkeytype: path.resolve(frontendDir, "src/index.html"),
-          }
-        : {
-            monkeytype: path.resolve(frontendDir, "src/index.html"),
-            privacy: path.resolve(frontendDir, "src/privacy-policy.html"),
-            security: path.resolve(frontendDir, "src/security-policy.html"),
-            terms: path.resolve(frontendDir, "src/terms-of-service.html"),
-          },
+      // Nimi builds never ship upstream static legal pages (which reference
+      // upstream Sentry / Playwire services disabled in Nimi builds).
+      input: {
+        monkeytype: path.resolve(frontendDir, "src/index.html"),
+      },
       output: {
         assetFileNames: (assetInfo) => {
           let extType = (assetInfo.names[0] as string).split(".").at(1);
