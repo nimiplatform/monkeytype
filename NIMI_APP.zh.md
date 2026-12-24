@@ -32,5 +32,5 @@ Monkeytype 将极简、顺滑且高度可定制的打字测速与练习体验带
 ## 帮助与源码
 
 - Nimi 适配仓库：https://github.com/nimiplatform/monkeytype
-- 问题反馈与支持：https://github.com/nimiplatform/monkeytype/issues
+- 问题反馈与支持：[Nimi Issues](https://github.com/nimiplatform/nimi/issues)
 - 上游开源项目（GPL-3.0）：https://github.com/monkeytypegame/monkeytype

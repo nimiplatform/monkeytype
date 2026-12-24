@@ -32,5 +32,5 @@ All AI model selection and credentials are managed by Nimi Center on your Nimi P
 ## Help and source
 
 - Nimi adaptation repository: https://github.com/nimiplatform/monkeytype
-- Issue tracker and support: https://github.com/nimiplatform/monkeytype/issues
+- Issue tracker and support: [Nimi Issues](https://github.com/nimiplatform/nimi/issues)
 - Upstream project (GPL-3.0): https://github.com/monkeytypegame/monkeytype
